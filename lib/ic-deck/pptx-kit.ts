@@ -50,8 +50,9 @@ export class SlideBuilder {
 
   constructor(readonly number: number, private readonly underwritingFormat = false) {}
 
-  rect(b: Box, fill: string, line?: string, shape: "rect" | "ellipse" = "rect") {
-    this.shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${this.id++}" name="${shape === "rect" ? "Panel" : "Dot"}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(b.x)}" y="${emu(b.y)}"/><a:ext cx="${emu(b.w)}" cy="${emu(b.h)}"/></a:xfrm><a:prstGeom prst="${shape}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${line ? `<a:ln w="9525"><a:solidFill><a:srgbClr val="${line}"/></a:solidFill></a:ln>` : "<a:ln><a:noFill/></a:ln>"}</p:spPr></p:sp>`;
+  /** lineWidth is in points (the outline is drawn only when `line` is set). */
+  rect(b: Box, fill: string, line?: string, shape: "rect" | "ellipse" = "rect", lineWidth = 0.75) {
+    this.shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${this.id++}" name="${shape === "rect" ? "Panel" : "Dot"}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(b.x)}" y="${emu(b.y)}"/><a:ext cx="${emu(b.w)}" cy="${emu(b.h)}"/></a:xfrm><a:prstGeom prst="${shape}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${line ? `<a:ln w="${Math.round(lineWidth * 12700)}"><a:solidFill><a:srgbClr val="${line}"/></a:solidFill></a:ln>` : "<a:ln><a:noFill/></a:ln>"}</p:spPr></p:sp>`;
   }
 
   text(input: TextInput, b: Box, o: { size?: number; color?: string; bold?: boolean; fill?: string; anchor?: "t" | "ctr" | "b"; align?: "l" | "ctr" | "r"; autofit?: boolean; name?: string; compact?: boolean } = {}) {

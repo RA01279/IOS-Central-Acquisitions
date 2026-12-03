@@ -22,6 +22,8 @@ export interface Sheet {
   numberFormat?(row: number, col: number): string;
   /** Every non-empty cell, row-major. */
   cells(): Array<{ row: number; col: number; value: CellValue }>;
+  /** Cells whose cached value is an Excel error (#REF!, #N/A, ...). They read as empty above. */
+  errors?(): Array<{ row: number; col: number; value: string }>;
 }
 
 export interface Workbook {
@@ -100,6 +102,7 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
     if (!xml) throw new Error(`The "${entry.name}" sheet is missing from the workbook.`);
     const values = new Map<number, Map<number, CellValue>>();
     const numberStyles = new Map<string, string>();
+    const errors: Array<{ row: number; col: number; value: string }> = [];
     const data = xml.slice(xml.indexOf("<sheetData"), xml.lastIndexOf("</sheetData>"));
     for (const m of data.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const ref = attr(m[1], "r");
@@ -114,7 +117,11 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
       else if (type === "s") value = shared[Number(raw)] ?? null;
       else if (type === "str") value = decode(raw);
       else if (type === "b") value = raw === "1";
-      else if (type === "e") value = null; // #REF!, #N/A ... are absent, not zero
+      else if (type === "e") { // #REF!, #N/A ... are absent, not zero, but recorded for the model checks
+        const [row, col] = splitAddress(ref);
+        errors.push({ row, col, value: decode(raw) });
+        continue;
+      }
       else { const n = Number(raw); value = Number.isFinite(n) ? n : null; }
       if (value === null || value === "") continue;
       const [row, col] = splitAddress(ref);
@@ -134,6 +141,7 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
       at,
       numberFormat: (row, col) => numberStyles.get(numberToCol(col) + row) ?? "General",
       get: (address) => at(...splitAddress(address)),
+      errors: () => errors,
       cells: () => (ordered ??= [...values.entries()].sort((a, b) => a[0] - b[0]).flatMap(([row, cols]) =>
         [...cols.entries()].sort((a, b) => a[0] - b[0]).map(([col, value]) => ({ row, col, value })))),
     };
