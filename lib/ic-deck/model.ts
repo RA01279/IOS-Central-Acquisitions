@@ -65,8 +65,12 @@ export interface ModelSummary {
   totalCost: Money;
   /** Workbook's Assumptions print area, stored as display text for PowerPoint. */
   modelExhibit?: string[][];
-  yields: { goingIn: number | null; returnOnCostAtExit: number | null; exitCap: number | null };
-  returns: { holdYears: number | null; holdMonths?: number | null; levered: Ret; unlevered: Ret; lp: Ret; profit: number | null };
+  /** mtmCap / mtmCapAllIn: Pro Forma's "MTM Cap Rate" rows (market rent NOI over price / all-in cost). */
+  yields: { goingIn: number | null; returnOnCostAtExit: number | null; exitCap: number | null; mtmCap?: number | null; mtmCapAllIn?: number | null };
+  returns: { holdYears: number | null; holdMonths?: number | null; levered: Ret; unlevered: Ret; lp: Ret; profit: number | null;
+    avgCashOnCash?: { unlevered: number | null; levered: number | null } };
+  /** Pro Forma disposition block: gross sales proceeds at exit and per SF. */
+  exit?: { salesProceeds: number | null; psf: number | null };
   dates: { acquisition: string | null; sale: string | null };
   debt: {
     loan: number | null; equity: number | null; ltpp: number | null; ltc: number | null;
@@ -180,7 +184,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
     }
   }
   const totalCost: Money = capTotal && es ? { amount: num(es.at(capTotal.row, 3)), psf: num(es.at(capTotal.row, 4)) } : { amount: null, psf: null };
-  const yields = {
+  const yields: ModelSummary["yields"] = {
     goingIn: num(right(es, /^Going-?in/i, 1)),
     returnOnCostAtExit: num(right(es, /^Return on Cost/i, 1)),
     exitCap: num(right(es, /^Exit Cap$/i, 1)),
@@ -199,6 +203,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
   // percentages in D (offset 2).
   const months = num(right(pf, /^Month of Sale$/i, 2));
   const profitRow = head && pf ? find(pf, /^Profit$/i, { col: 2, after: head.row - 1, before: head.row + 8 }) : null;
+  const cocRow = head && pf ? find(pf, /^Avg\.? Cash-on-Cash$/i, { col: 2, after: head.row - 1, before: head.row + 8 }) : null;
   const returns = {
     holdYears: months ? Math.round((months / 12) * 10) / 10 : null,
     holdMonths: months,
@@ -206,7 +211,14 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
     unlevered: block(1),
     levered: block(2),
     profit: profitRow && head && pf ? num(pf.at(profitRow.row, head.col + 2)) : null,
+    avgCashOnCash: cocRow && head && pf ? { unlevered: num(pf.at(cocRow.row, head.col + 1)), levered: num(pf.at(cocRow.row, head.col + 2)) } : undefined,
   };
+  // Exact labels: "MTM Cap Rate" is a prefix of "MTM Cap Rate vs. All-in Cost".
+  yields.mtmCap = num(right(pf, /^MTM Cap Rate$/i, 1));
+  yields.mtmCapAllIn = num(right(pf, /^MTM Cap Rate vs\.? All-in Cost$/i, 1));
+  // Disposition block: the first "Sales Proceeds" row is a header; the amount row has $ in F and $/SF in E.
+  const proceedsRow = pf?.cells().find((c) => c.col === 2 && typeof c.value === "string" && /^Sales Proceeds$/i.test(c.value.trim()) && num(pf.at(c.row, 6)) !== null);
+  const exit = proceedsRow && pf ? { salesProceeds: num(pf.at(proceedsRow.row, 6)), psf: num(pf.at(proceedsRow.row, 5)) } : undefined;
   if (!head) warnings.push("Couldn't find the Pro Forma returns block (Levered LP / Unlevered / Levered).");
 
   // Acquisition = the annual cash flow's Year 1 "Date Start" (column H label).
@@ -324,10 +336,23 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
   }
   if (returns.levered.irr === null) warnings.push("No levered IRR found.");
 
+  // Excel errors read as blanks above, so a broken formula would otherwise reach
+  // the deck as an empty cell. #N/A and #NUM! can be legitimate in extreme
+  // sensitivity scenarios; these cannot.
+  const broken: string[] = [];
+  for (const sheet of [es, pf, rr, mls, mpf]) {
+    for (const e of sheet?.errors?.() ?? []) {
+      if (/^#(REF!|VALUE!|DIV\/0!|NAME\?|NULL!)$/.test(e.value)) broken.push(`'${sheet!.name}'!${numberToCol(e.col)}${e.row} ${e.value}`);
+    }
+  }
+  if (broken.length) {
+    warnings.push(`Excel errors in the model: ${broken.slice(0, 4).join(", ")}${broken.length > 4 ? ` and ${broken.length - 4} more` : ""}. Those cells read as blank; fix them in Excel and save.`);
+  }
+
   return {
     version: MODEL_VERSION,
     source: { fileName, modelDate: book.savedAt ?? null },
-    property, capitalization, totalCost, yields, returns, dates, debt, leasing, rentRoll, cashFlow, realEstateTaxes,
+    property, capitalization, totalCost, yields, returns, exit, dates, debt, leasing, rentRoll, cashFlow, realEstateTaxes,
     modelExhibit: readModelExhibit(book, price, returns.levered.irr, warnings),
     sensitivities: { deal, lp, delayed },
     warnings,
@@ -573,6 +598,11 @@ export function attachAlternateHold(base: ModelSummary, alternate: ModelSummary)
   const { deal, lp } = alternate.sensitivities;
   if (!deal || !lp || alternate.warnings.some(w => /sensitivity|data tables/i.test(w))) {
     throw new Error("Recalculate and save the alternate workbook with current Deal and LP sensitivity tables.");
+  }
+  // A hold override that didn't take still produces "valid" tables: the base case's.
+  const cellsOf = (grid: Grid | null) => JSON.stringify(grid?.rows.map(row => row.cells));
+  if (cellsOf(deal) === cellsOf(base.sensitivities.deal) && cellsOf(lp) === cellsOf(base.sensitivities.lp)) {
+    throw new Error(`The ${months}-month workbook's sensitivity tables are identical to the base case, so the hold change didn't recalculate. Recalculate (F9), save, and attach it again.`);
   }
   return { ...base, sensitivities: { ...base.sensitivities, alternate: { months, source: alternate.source.fileName, deal, lp } } };
 }

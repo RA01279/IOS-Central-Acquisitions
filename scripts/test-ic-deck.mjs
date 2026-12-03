@@ -75,6 +75,11 @@ put(mpf, { B2: "ANNUAL CASH FLOW", B3: "Year", ...years,
   B61: "LEVERED CASH FLOW", B71: "LEVERED CASH FLOW", D71: -2100000, E71: 100000, F71: 110000, G71: 120000, H71: 130000, I71: 3000000,
   B72: "Levered Cash-on-Cash", E72: 0.05, F72: 0.055, G72: 0.06, H72: 0.065, I72: 0.07 });
 wb.addWorksheet("Memo Table", { state: "hidden" }).getCell("D5").value = "5863 Rue Ferrari, San Jose, CA";
+// Exec summary badges and exit narrative (as on the master): cash-on-cash, MTM cap rates, sales proceeds.
+put(pf, { B11: "Avg. Cash-on-Cash", D11: "N/A", E11: 0.05, F11: 0.06, B79: "MTM Cap Rate", C79: 0.08, B80: "MTM Cap Rate vs. All-in Cost", C80: 0.075,
+  B170: "Sales Proceeds", F170: "$ Amount", B171: "Sales Proceeds", E171: 400, F171: 8000000 });
+es.getCell("F30").value = { error: "#REF!" };
+pf.getCell("L77").value = { error: "#N/A" };
 const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
 
 // ---- extraction --------------------------------------------------------------
@@ -115,6 +120,16 @@ assert.match(w, /"Base Case" exit-cap table \(D195\) shows 16\.0% \/ 1\.9x, but 
 assert(!/deal-level sensitivity shows/.test(w), "a matching support table raises no warning");
 assert(!/Memo Table|San Jose/.test(JSON.stringify(m)), "hidden leftover sheets are never read");
 assert.throws(() => model.extractModel({ sheetNames: [], sheet: () => null }, "x.xlsx"), /missing the ES Summary/);
+same([m.returns.avgCashOnCash.unlevered, m.returns.avgCashOnCash.levered, m.yields.mtmCap, m.yields.mtmCapAllIn], [0.05, 0.06, 0.08, 0.075], "badge metrics from Pro Forma");
+same(m.exit, { salesProceeds: 8000000, psf: 400 }, "sales proceeds from the amount row, not the header row");
+assert.match(w, /Excel errors in the model: 'ES Summary'!F30 #REF!/, "hard Excel errors are reported, not shown as blanks");
+assert(!/L77/.test(w), "#N/A is not a hard error");
+{ // Alternate hold: a 36-month workbook whose tables never recalculated is the base case in disguise.
+  const alt = JSON.parse(JSON.stringify(m)); alt.returns.holdMonths = 36; alt.warnings = [];
+  assert.throws(() => model.attachAlternateHold(m, alt), /identical to the base case/);
+  alt.sensitivities.deal.rows[0].cells[0] = "25.0% / 1.6x";
+  assert.equal(model.attachAlternateHold(m, alt).sensitivities.alternate.months, 36);
+}
 
 // ---- route guard ---------------------------------------------------------------
 assert.equal(model.validateModelSummary(JSON.parse(JSON.stringify(m))).version, model.MODEL_VERSION);

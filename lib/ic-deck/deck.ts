@@ -93,6 +93,7 @@ const date = (iso: string | null | undefined) => {
   return `${m}/${d}/${y}`;
 };
 const monthYear = (d: Date) => `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+const monthYearIso = (iso: string | null | undefined) => (iso ? `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}` : "—");
 const millions = (v: number) => `$${(v / 1e6).toFixed(2)}M`;
 
 const OPEN = (what: string): Para => ({ runs: [{ text: `[Analyst: ${what}]`, color: "B4541A", italic: true }] });
@@ -186,15 +187,18 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     mapOrPlaceholder(s, "coverPhoto", "Cover photo of the property (drone or street view).", { x: 0, y: 1.57, w: 5.25, h: 3.77 });
     mapOrPlaceholder(s, "coverAerial", "Cover aerial with the parcel outlined.", { x: 5.25, y: 1.57, w: 4.75, h: 3.77 });
     const walt = m.rentRoll.waltYears;
-    const strategy = deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? "Sale-Leaseback Opportunity" : occupied !== null && occupied >= 0.999 ? "Occupied Opportunity" : occupied ? "Value-Add Opportunity" : "Opportunity";
+    // In-place rent at least 10% under the model's market rent reads as a mark-to-market play.
+    const totals = m.rentRoll.totals;
+    const belowMarket = totals?.sbrAnnual && totals.marketAnnual ? totals.marketAnnual / totals.sbrAnnual - 1 >= 0.1 : false;
+    const strategy = deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? "Sale-Leaseback Opportunity" : belowMarket && occupied ? "Mark-to-Market Opportunity" : occupied !== null && occupied >= 0.999 ? "Occupied Opportunity" : occupied ? "Value-Add Opportunity" : "Opportunity";
     const lease = deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? `${walt ? Math.round(walt) + "-Year " : ""}Sale-Leaseback` : walt ? `${walt.toFixed(1)}-Year WALT` : null;
     s.text([{ runs: [{ text: `${property}${m.property.acres ? ` (${m.property.acres.toFixed(2)} AC)` : ""}` }], spaceAfter: 0 }, { runs: [{ text: cityState, size: 24 }] }],
       { x: 0.21, y: 5.5, w: 6.5, h: 1.05 }, { size: 28, bold: true, color: NAVY });
     s.text(monthYear(input.preparedOn), { x: 0.21, y: 6.5, w: 4, h: 0.35 }, { size: 15, bold: true, color: "7F7F7F" });
-    s.rect({ x: 6.79, y: 5.61, w: 2.67, h: 0.88 }, "FFFFFF", NAVY);
+    s.rect({ x: 6.79, y: 5.61, w: 2.67, h: 0.88 }, "FFFFFF", NAVY, "rect", 4.5);
     s.text([{ runs: [{ text: strategy, italic: true }], align: "ctr" }], { x: 6.79, y: 5.61, w: 2.67, h: 0.88 }, { size: 18, bold: true, color: "000000", anchor: "ctr" });
     if (lease) {
-      s.rect({ x: 6.79, y: 6.58, w: 2.67, h: 0.8 }, "FFFFFF", NAVY);
+      s.rect({ x: 6.79, y: 6.58, w: 2.67, h: 0.8 }, "FFFFFF", NAVY, "rect", 4.5);
       s.text([{ runs: [{ text: lease, italic: true }], align: "ctr" }], { x: 6.79, y: 6.58, w: 2.67, h: 0.8 }, { size: 17, bold: true, color: "00B050", anchor: "ctr" });
     }
     s.notes.push("Draft for IC review. " + source, "Cover images are Google satellite imagery of the recorded pin; replace with drone/site photos.");
@@ -215,25 +219,52 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // 2. Executive Summary --------------------------------------------------
   {
     const s = slide("Executive Summary");
-    const tiles: Array<[string, string]> = [
-      [pct(m.returns.levered.irr), `GLIRR (${holdTag})`],
-      [pct(m.returns.unlevered.irr), `GUIRR (${holdTag})`],
-      [mult(m.returns.levered.multiple), `Equity Multiple (${holdTag})`],
-      [pct(m.yields.goingIn, 2), "Going-in Cap Rate"],
-      [pct(m.returns.lp.irr), `Levered LP IRR (${holdTag})`],
-      [pct(m.yields.returnOnCostAtExit, 2), "Yield-to-Cost at Exit"],
+    // Headline band and KPI badges as on the exec summary master: one italic
+    // line, six navy-bordered badges (value / metric / basis), a navy rule.
+    const leased = occupied == null ? "" : occupied >= 0.999 ? "100% Leased " : occupied > 0 ? `${pct(occupied, 0)} Leased ` : "Vacant ";
+    const headline = `Opportunity to Acquire a${/^(8|11 |18)/.test(leased) ? "n" : ""} ${leased}IOS Site in the ${cityState || "Subject"} Market${tenants.length ? `, Leased to ${tenants.join(", ")}` : ""}`;
+    s.text([{ runs: [{ text: headline, italic: true }], align: "ctr" }], { x: 0.2, y: 1.3, w: 9.6, h: 0.28 }, { size: 11, bold: true, color: "000000", anchor: "ctr" });
+    const holdBasis = `(${holdTag})`;
+    const coc = m.returns.avgCashOnCash?.levered ?? null;
+    const mtmAllIn = m.yields.mtmCapAllIn ?? null;
+    const tiles: Array<[string, string, string]> = [
+      [pct(m.returns.levered.irr), "GLIRR", holdBasis],
+      [pct(m.returns.lp.irr), "Levered LP IRR", holdBasis],
+      [pct(m.returns.unlevered.irr), "GUIRR", holdBasis],
+      [mult(m.returns.levered.multiple), "Equity Multiple", holdBasis],
+      coc != null ? [pct(coc, 2), "Avg. Cash-on-Cash", holdBasis] : [pct(m.yields.goingIn, 2), "Going-in Cap Rate", "(Year 1 NOI / price)"],
+      mtmAllIn != null ? [pct(mtmAllIn, 2), "MTM on All-in Cost", "(market rent NOI)"] : [pct(m.yields.returnOnCostAtExit, 2), "Yield-to-Cost at Exit", holdBasis],
     ];
-    tiles.forEach(([big, small], i) => {
-      const x = 0.2 + i * 1.6;
-      s.rect({ x, y: 1.36, w: 1.5, h: 0.72 }, "EEF2F7");
-      s.text([{ runs: [{ text: big, bold: true, size: 15, color: NAVY }], align: "ctr", spaceAfter: 0 }, { runs: [{ text: small, size: 7, color: MUTED }], align: "ctr" }], { x, y: 1.36, w: 1.5, h: 0.72 }, { anchor: "ctr" });
+    tiles.forEach(([big, label, basis], i) => {
+      const box = { x: 0.2 + i * 1.6, y: 1.62, w: 1.5, h: 0.78 };
+      s.rect(box, "FFFFFF", NAVY, "rect", 2.25);
+      s.text([
+        { runs: [{ text: big, size: 15, italic: true }], align: "ctr", spaceAfter: 0 },
+        { runs: [{ text: label, size: 9, italic: true }], align: "ctr", spaceAfter: 0 },
+        { runs: [{ text: basis, size: 6.5, italic: true }], align: "ctr" },
+      ], box, { anchor: "ctr", bold: true, color: "000000", compact: true });
     });
+    s.rect({ x: 0.2, y: 2.47, w: 9.6, h: 0.035 }, NAVY);
     const fees = m.totalCost.amount !== null && price !== null ? m.totalCost.amount - price : null;
     const status = deal.contractPrice ? `Under contract at ${usd(deal.contractPrice)}` : deal.lastOffer ? `Offer of ${usd(deal.lastOffer.price)} submitted ${date(deal.lastOffer.date)}` : `Stage: ${deal.stageLabel}`;
     const terms = [deal.loi.depositAmount && `deposit of ${/^\$/.test(deal.loi.depositAmount) ? deal.loi.depositAmount : "$" + deal.loi.depositAmount}`, deal.loi.ddDays && `${deal.loi.ddDays} days due diligence`, deal.loi.closingDays && `${deal.loi.closingDays} days to close`].filter(Boolean).join("; ");
     const head = (t: string): Para => ({ runs: [{ text: t, bold: true, color: NAVY, size: 10 }], spaceAfter: 1 });
     const body = (t: string): Para => ({ runs: [{ text: t, size: 9 }], bullet: true, spaceAfter: 2 });
     const tenantLine = tenants.length ? `leased to ${tenants.join(", ").replace(/\.$/, "")}` : "currently vacant";
+    // Business plan and exit, written from the model as the master's overview does.
+    const leaseValue = (label: string) => m.leasing.find((l) => l.label === label)?.value ?? null;
+    const holdMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
+    const rr = m.rentRoll.totals;
+    const markToMarket = rr?.sbrAnnual && rr.marketAnnual ? rr.marketAnnual / rr.sbrAnnual - 1 : null;
+    const releasing = [leaseValue("Term Length") && `${leaseValue("Term Length")} term`, leaseValue("Renewal Probability") && `${leaseValue("Renewal Probability")} renewal probability`,
+      leaseValue("Tenant Improvements (New)") && `TIs of ${leaseValue("Tenant Improvements (New)")} (new)${leaseValue("Tenant Improvements (Renew)") ? ` / ${leaseValue("Tenant Improvements (Renew)")} (renewal)` : ""}`].filter(Boolean).join(", ");
+    const exitBasis = (() => {
+      const p = m.exit?.salesProceeds, q = m.exit?.psf;
+      if (!p || !q) return "";
+      const near = (area: number | null) => area != null && Math.abs(p / area - q) / q < 0.02;
+      return near(m.property.buildingSf) ? `${usd(q, 2)}/SF building` : near(m.property.siteSf) ? `${usd(q, 2)}/SF land` : "";
+    })();
+    const capex = m.capitalization.find(c => /capex|capital improvements/i.test(c.label))?.amount;
     s.text([
       head("Site Overview"),
       body(`${pct(occupied, 2)} leased IOS site in ${cityState} on ${m.property.acres?.toFixed(2) ?? "—"} acres with a ${sf(m.property.buildingSf)} building (${pct(m.property.coverage, 2)} coverage), ${tenantLine}.`),
@@ -242,28 +273,39 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       ...(drafted("locationHighlights")?.bullets.slice(0, 2).map(body) ?? [OPEN("highway access, submarket, nearby demand drivers")]),
       head("Business Plan — Model Assumptions"),
       body(`${deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? "Sale-leaseback" : "Acquisition"}${tenants.length ? ` with ${tenants.join(", ")}` : " with vacancy at closing"}; ${m.rentRoll.rows[0]?.expiration ? `recorded lease expiration ${date(m.rentRoll.rows[0].expiration)}.` : "lease timing requires confirmation."}`),
-      body(`Capital improvements budget: ${usd(m.capitalization.find(c => /capex|capital improvements/i.test(c.label))?.amount)}. ${m.rentRoll.rows[0]?.downtimeMonths ?? "Unspecified"} months modeled downtime; ${m.rentRoll.rows[0]?.marketPsfMonthly != null ? usd(m.rentRoll.rows[0].marketPsfMonthly, 2) + "/building SF/month market rent." : "market rent requires confirmation."}`),
+      ...(holdMonths ? [body(`${holdMonths}-month (${hold}-year) hold: acquire ${monthYearIso(m.dates.acquisition)}, exit ${monthYearIso(m.dates.sale)}.`)] : []),
+      body(`${m.rentRoll.waltYears != null ? `${m.rentRoll.waltYears.toFixed(1)}-year WALT at closing; ` : ""}${markToMarket != null && rr
+        ? `in-place rent of ${usd(rr.sbrAnnual)}/yr re-marks to ${usd(rr.marketAnnual)}/yr market (${markToMarket >= 0 ? "+" : ""}${pct(markToMarket, 0)})${leaseValue("Market Rent") ? ` at ${leaseValue("Market Rent")}` : ""} at rollover.`
+        : `${m.rentRoll.rows[0]?.marketPsfMonthly != null ? usd(m.rentRoll.rows[0].marketPsfMonthly, 2) + "/building SF/month market rent." : "market rent requires confirmation."}`}`),
+      body(`${releasing ? `Re-leasing: ${releasing}; ` : ""}${m.rentRoll.rows[0]?.downtimeMonths ?? "unspecified"} months modeled downtime${capex ? `; capital improvements budget of ${usd(capex)}` : ""}.`),
       head("Deal Status"),
       body(status + (terms ? `; ${terms}.` : ".")),
       drafted("zoning") ? { runs: [{ text: "Zoning", bold: true, color: NAVY, size: 10 }, DRAFT_TAG], spaceAfter: 1 } : head("Zoning"),
       ...(drafted("zoning")?.bullets.slice(0, 2).map(body) ?? [OPEN("governing jurisdiction, district and outdoor-storage rights (see Site research agent)")]),
       head("Underwriting Assumptions"),
       body(`${hold ?? "—"}-year hold; ${pct(m.yields.exitCap, 2)} exit cap on a ${pct(m.yields.returnOnCostAtExit, 2)} yield-to-cost; ${usd(fees)} of acquisition, financing and other costs capitalized into the ${usd(m.totalCost.psf, 2)}/SF ${denominator} all-in basis.`),
-      body(`Debt: ${pct(m.debt.ltc, 2)} LTC (${usd(m.debt.loan)}), ${pct(m.debt.index, 2)} index + ${pct(m.debt.spread, 2)} spread, ${m.debt.interestOnlyMonths ?? "—"} months interest-only.`),
+      body(`Debt: ${pct(m.debt.ltc, 2)} LTC (${usd(m.debt.loan)} loan${m.debt.equity != null ? `, ${usd(m.debt.equity)} equity` : ""}), ${pct(m.debt.index, 2)} index + ${pct(m.debt.spread, 2)} spread, ${m.debt.interestOnlyMonths ?? "—"} months interest-only.`),
+      ...(holdMonths && m.exit?.salesProceeds ? [body(`Exit at month ${holdMonths} (${monthYearIso(m.dates.sale)}) at a ${pct(m.yields.exitCap, 2)} cap: ${usd(m.exit.salesProceeds)} gross sale price${exitBasis ? ` (${exitBasis})` : ""}; base case ${pct(m.returns.levered.irr)} levered IRR, ${mult(m.returns.levered.multiple)} multiple${m.returns.profit != null ? `, ${usd(m.returns.profit)} profit` : ""}.`)] : []),
       ...taxPara(),
-    ], { x: 0.2, y: 2.2, w: 5.45, h: 4.72 }, { size: 9 });
+    ], { x: 0.2, y: 2.56, w: 5.45, h: 4.36 }, { size: 8.5 });
+    // Right-hand tables share the space down to the footer; rows shrink for long capitalizations.
     const right = 5.8, w = 3.98;
-    s.table(["Site", ""], [
+    const yieldRows = [["Going-in", pct(m.yields.goingIn, 2)],
+      ...(m.yields.mtmCap != null ? [["MTM Cap Rate", pct(m.yields.mtmCap, 2)]] : []),
+      ...(mtmAllIn != null ? [["MTM Cap Rate vs. All-in Cost", pct(mtmAllIn, 2)]] : []),
+      ["Return on Cost at Exit", pct(m.yields.returnOnCostAtExit, 2)], ["Exit Cap", pct(m.yields.exitCap, 2)]];
+    const rowCount = 8 + (m.capitalization.length + 2) + (yieldRows.length + 1);
+    const rh = Math.min(0.21, (6.9 - 2.56 - 0.16) / rowCount);
+    const size = Math.min(8, rh * 42);
+    const siteBottom = s.table(["Site", ""], [
       ["Address", property], ["City, State", cityState], ["Tenant", tenants.join(", ") || "Vacant"],
       ["Site AC", m.property.acres?.toFixed(2) ?? "—"], ["Site SF", n0(m.property.siteSf)], ["Building SF", n0(m.property.buildingSf)], ["Coverage %", pct(m.property.coverage, 2)],
-    ], { x: right, y: 2.2, w, h: 1.9 }, { size: 8, widths: [1.1, 1.9], align: ["l", "r"], rowHeight: 0.22 });
-    s.table(["Capitalization", "$ Amount", `$/SF ${denominator}`], [
+    ], { x: right, y: 2.56, w, h: rh * 8 }, { size, widths: [1.1, 1.9], align: ["l", "r"], rowHeight: rh });
+    const capBottom = s.table(["Capitalization", "$ Amount", `$/SF ${denominator}`], [
       ...m.capitalization.map((c) => [c.label, usd(c.amount), usd(c.psf, 2)]),
       ["Total", usd(m.totalCost.amount), usd(m.totalCost.psf, 2)],
-    ], { x: right, y: 4.15, w, h: 1.5 }, { size: 8, widths: [1.7, 1, 0.8], align: ["l", "r", "r"], emphasis: [m.capitalization.length], rowHeight: 0.2 });
-    s.table(["Yields", "% Cap Rate"], [
-      ["Going-in", pct(m.yields.goingIn, 2)], ["Return on Cost at Exit", pct(m.yields.returnOnCostAtExit, 2)], ["Exit Cap", pct(m.yields.exitCap, 2)],
-    ], { x: right, y: 5.65 + 0.2 * Math.max(0, m.capitalization.length - 4), w, h: 0.8 }, { size: 8, widths: [2.2, 1], align: ["l", "r"], rowHeight: 0.2 });
+    ], { x: right, y: siteBottom + 0.08, w, h: rh * (m.capitalization.length + 2) }, { size, widths: [1.7, 1, 0.8], align: ["l", "r", "r"], emphasis: [m.capitalization.length], rowHeight: rh });
+    s.table(["Yields", "% Cap Rate"], yieldRows, { x: right, y: capBottom + 0.08, w, h: rh * (yieldRows.length + 1) }, { size, widths: [2.2, 1], align: ["l", "r"], rowHeight: rh });
     s.notes.push(source + ": ES Summary, Pro Forma returns block and debt terms.", `Hopper deal record: stage ${deal.stageLabel}; LOI terms as last saved.`);
     noteDraft(s, "locationHighlights", "Location Highlights");
     noteDraft(s, "zoning", "Zoning");
@@ -396,7 +438,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     }
     s.table(["Tenant", "Suite / Bldg.", "$ Rent / Yr.", "$ PSF", "$ Rent / Yr.", "$ PSF", "Check", "$ Rent / Yr.", "$ PSF", "$ TI", "$ PSF", "$ LC", "$ PSF", "$ Total", "$ PSF"],
       [...m.rentRoll.rows, ...(m.rentRoll.totals ? [m.rentRoll.totals] : [])].map((r) => {
-        const pair = (amount: number | null | undefined) => [n0(amount ?? null), amount != null && r.sf ? (amount / r.sf).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"];
+        const perSf = (v: number) => { const t = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return v < 0 ? `(${t})` : t; };
+        const pair = (amount: number | null | undefined) => [n0(amount ?? null), amount != null && r.sf ? perSf(amount / r.sf) : "—"];
         return [r.tenant, r.suite ?? "", ...pair(r.sbrAnnual), ...pair(r.marketAnnual), r.rentCheck == null ? "" : r.rentCheck.toFixed(2), ...pair(r.newLeaseAnnual),
           ...pair(r.leasingCosts?.ti), ...pair(r.leasingCosts?.lc), ...pair(r.leasingCosts?.total)];
       }),
@@ -470,6 +513,21 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
         });
       };
       section(alternateTitle, 3.25, alternate, false);
+      // Exit value capitalizes the 12 months after sale. A lease rolling (or still
+      // in downtime) inside that window makes the shorter hold's exit misleading.
+      if (alternate) {
+        const lo = alternate.months, hi = alternate.months + 12;
+        const rolls = m.rentRoll.rows.filter((r) => {
+          if (r.remainingMonths == null || /vacan/i.test(r.tenant)) return false;
+          const dt = r.downtimeActualMonths ?? r.downtimeMonths ?? 0;
+          return r.remainingMonths < hi && r.remainingMonths + dt >= lo;
+        });
+        if (rolls.length) {
+          const caveat = `Caveat: ${rolls.map((r) => `${r.tenant} rolls at month ${r.remainingMonths}`).join("; ")}, inside the capitalized-NOI window (months ${lo}-${hi - 1}). This hold's exit value is distorted.`;
+          s.text([{ runs: [{ text: caveat, bold: true, color: "B4541A" }] }], { x: 3.2, y: 3.25, w: 6.5, h: 0.24 }, { size: 7.5, align: "r", anchor: "ctr" });
+          s.notes.push(caveat);
+        }
+      }
       section("Delayed Financing Sensitivities", 5.02, m.sensitivities.delayed, true);
       if (alternate) s.notes.push(`Alternate hold (${alternate.months} months): ${alternate.source}, cached Deal and LP data tables.`);
       if (m.sensitivities.delayed) s.notes.push(source + ": Snip_DelayedDeal and Snip_DelayedLP, checked against the saved base returns.");

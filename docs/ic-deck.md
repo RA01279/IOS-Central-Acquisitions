@@ -41,6 +41,11 @@ The UW template carries hidden sheets and blocks from earlier deals, and Excel d
 - Sensitivity tables inconsistent with the base case. Recalculate (F9) and save.
 - Pro Forma / Rent Roll / Market Leasing Summary titled for a different property.
 - Model price differing from Hopper's contract price or latest offer (flagged on Pursuit Terms).
+- Excel errors (`#REF!`, `#VALUE!`, `#DIV/0!`, `#NAME?`, `#NULL!`) on ES Summary, Pro Forma, Rent Roll, Market Leasing Summary or Memo Pro Forma. They would otherwise show as blank cells. `#N/A` and `#NUM!` are allowed: they can be legitimate in extreme sensitivity cases.
+- An attached 36/60-month workbook whose sensitivity tables match the base case exactly. The hold change didn't recalculate, so it is rejected.
+- A lease rolling, or still in downtime, inside the alternate hold's capitalized-NOI window (the 12 months after sale). The slide shows a caveat over that hold's grids.
+
+Slide 2 follows the exec summary master: an italic headline, six bordered KPI badges (GLIRR, Levered LP IRR, GUIRR, equity multiple, Avg. Cash-on-Cash and MTM on all-in cost, falling back to going-in cap and yield-to-cost when the model lacks the last two), and a business plan written from the model: hold dates, WALT and mark-to-market, re-leasing terms, debt, and the exit (sales proceeds, IRR, multiple, profit). The cover's strategy tag reads "Mark-to-Market Opportunity" when in-place rent is at least 10% below the model's market rent.
 
 Checks also appear in slide 2's speaker notes. Hidden tabs (Deal Overview, Summary Table, Memo Table) are never read: figures come from the visible tabs the team reviews. Debt terms use Pro Forma's pre-stabilization rate block; LTPP is the initial loan over the purchase price; the acquisition date is the cash flow's Year 1 start; "Model as of" is the date Excel last saved the file.
 
