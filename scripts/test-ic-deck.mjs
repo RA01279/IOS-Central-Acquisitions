@@ -173,6 +173,36 @@ assert(all.includes("Exhibit needed"), "missing maps become marked placeholders"
 assert.equal(zip.file("ppt/slideLayouts/slideLayout2.xml").asText().includes("100 Example Yard Rd"), true, "footer carries the subject");
 console.log("PASS: model extraction, model checks, hidden sheets ignored, 24-slide render with editable financial tables.");
 
+// ---- photos (deal folder / deck panel) --------------------------------------------
+{
+  const ex = load("lib/ic-deck/exhibits.ts");
+  same(["Cover_Left.jpg", "Cover_Right.jpg", "Cover_Single.png", "2605_Cover Photo.png", "Tenant_Logo.png", "Tenant Logo.jpg", "Tenant_1.jpg", "IMG_2231.jpg"].map(ex.classifyPicture),
+    ["cover-left", "cover-right", "cover", "cover", "tenant-logo", "tenant-logo", "tenant", "site"], "the team's picture names map to deck slots");
+  const helper = await import("./outlook-helper/exec-inputs.mjs");
+  for (const n of ["Cover_Left.jpg", "Hero.png", "Tenant_2.jpg", "Logo.png", "yard.jpg"]) assert.equal(helper.classifyPicture(n), ex.classifyPicture(n), "helper and Hopper agree on " + n);
+  assert.equal(helper.exhibitFileName("site", "a/b?.jpg"), ex.exhibitFileName("site", "a/b?.jpg"), "helper and Hopper name exhibits alike");
+  const chosen = helper.choosePictures([
+    { name: "Tenant_1.jpg", inPictures: true }, { name: "Tenant_2.jpg", inPictures: true }, { name: "Tenant_3.jpg", inPictures: true },
+    { name: "Cover_Single.png", inPictures: true }, { name: "Cover_Single.png", inPictures: false }, { name: "random.jpg", inPictures: false },
+    { name: "a.jpg", inPictures: true }, { name: "b.jpg", inPictures: true }, { name: "c.jpg", inPictures: true }, { name: "d.jpg", inPictures: true }, { name: "e.jpg", inPictures: true },
+  ], [ex.exhibitFileName("site", "a.jpg")]);
+  same(chosen.map(c => `${c.slot}:${c.name}:${c.inPictures}`).sort(), ["cover:Cover_Single.png:true", "site:b.jpg:true", "site:c.jpg:true", "site:d.jpg:true", "tenant:Tenant_1.jpg:true", "tenant:Tenant_2.jpg:true"],
+    "per-slot limits, 09. Pictures preferred over top-level copies, loose unnamed files ignored, photos already in Hopper skipped");
+  const picked = ex.pickExhibits(["site - 5", "site - 4", "site - 3", "site - 2", "site - 1", "cover - new", "cover - old"].map(s => ({ file_name: "IC Exhibit - " + s })));
+  same(picked.map(p => p.file_name.slice(13)), ["site - 5", "site - 4", "site - 3", "site - 2", "cover - new"], "latest per slot, up to the slot's limit");
+  same(ex.alternateOf(ex.alternateFileName(36, 4, "Model.xlsx")), { months: 36, version: 4 }, "alternate hold names its UW version");
+  // A 2x1 PNG stands in for every photo.
+  const png = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DAwMAAAA0AAf/2ZwMjAAAAAElFTkSuQmCC", "base64"));
+  const pic = (source) => ({ bytes: png, ext: "png", source });
+  const withPhotos = new PizZip(deck.renderIcDeck({ ...deckInput, photos: { cover: pic("cover"), site: [pic("s1"), pic("s2")], tenantLogo: pic("logo"), tenant: [pic("t1")] } }));
+  const slide = (n) => withPhotos.file(`ppt/slides/slide${n}.xml`).asText();
+  assert(slide(1).includes('descr="cover"') && slide(1).includes("<a:srcRect") && !slide(1).includes("Exhibit needed"), "cover photo fills the band (cropped), no placeholders");
+  assert.equal((slide(6).match(/name="Exhibit"/g) ?? []).length, 2, "two property snapshots placed");
+  assert.equal((slide(6).match(/Exhibit needed/g) ?? []).length, 2, "the other two frames stay marked placeholders");
+  assert(slide(7).includes('descr="logo"') && slide(7).includes('descr="t1"') && !slide(7).includes("<a:tbl>"), "tenant logo and photo; lease table left to slide 9");
+}
+console.log("PASS: deal-folder photo naming, helper/Hopper agreement, slot limits, photos placed on cover, snapshots and tenant slides.");
+
 // Reuse actual slide packages, not screenshots; financial slides are rebuilt.
 const reference = load("lib/ic-deck/reference.ts");
 const oldDeck = new PizZip(out);
@@ -220,7 +250,7 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
     "next/server": { NextResponse }, "@/lib/auth": { getCurrentUser: async () => user },
     "@/lib/supabase": { getServiceClient: () => ({ from: query, storage: { from: () => ({ upload: async (_path, bytes) => { assert(bytes.length > 0); return { error: null }; }, createSignedUrl: async () => ({ data: { signedUrl: "https://storage.example.test/summary.pptx" }, error: null }) }) } }) }, "@/lib/deals": { STAGE_LABELS: { offered: "Offered" } }, "@/lib/comps/evidence": evidenceFor(query),
     "@/lib/comps/mapData": load("lib/comps/mapData.ts"), "@/lib/comps/match": load("lib/comps/match.ts"),
-    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck,
+    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/ic-deck/xlsx-lite": xlsx, "@/lib/ic-deck/exhibits": load("lib/ic-deck/exhibits.ts"),
     "@/lib/investment-review": load("lib/investment-review.ts"),
     "@/lib/comps/reviewed-evidence": load("lib/comps/reviewed-evidence.ts"),
     "@/lib/ic-deck/saved-model": { loadSavedDeckModel: async () => ({ model: m, version: 3 }) },
@@ -302,7 +332,7 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
   const route2 = load("app/api/deals/[id]/ic-deck/route.ts?narrative", {
     "next/server": { NextResponse: NR }, "@/lib/auth": { getCurrentUser: async () => who }, "@/lib/supabase": { getServiceClient: () => ({ from: q }) },
     "@/lib/deals": { STAGE_LABELS: {} }, "@/lib/comps/evidence": evidenceFor(q), "@/lib/comps/mapData": load("lib/comps/mapData.ts"), "@/lib/comps/match": load("lib/comps/match.ts"),
-    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/agents/ic-narrative": nar, "@/lib/agents/catalog": { UUID: /^[0-9a-f-]{36}$/i },
+    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/ic-deck/xlsx-lite": xlsx, "@/lib/ic-deck/exhibits": load("lib/ic-deck/exhibits.ts"), "@/lib/agents/ic-narrative": nar, "@/lib/agents/catalog": { UUID: /^[0-9a-f-]{36}$/i },
     "@/lib/investment-review": load("lib/investment-review.ts"),
     "@/lib/comps/reviewed-evidence": load("lib/comps/reviewed-evidence.ts"),
     "@/lib/ic-deck/saved-model": { loadSavedDeckModel: async () => null },

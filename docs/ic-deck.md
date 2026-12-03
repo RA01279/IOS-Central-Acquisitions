@@ -25,6 +25,21 @@ Values are found by row label, not cell address, so they survive inserted rows. 
 
 Every UW upload builds the deck from the saved workbook and files it in the deal's Documents (`… - Exec Summary v{N} (auto draft).pptx`). If the uploader's Hopper helper is running, IC research is queued too; when it finishes, the deck is rebuilt as `(auto draft, researched)`. The helper copies each new deck to `F:\Investments\Acquisitions\Live\IOS\<ST>\<ST> (<City>) <Address>\01. Exec Sum\` (`--exec-summary-root` to change, `--no-exec-summaries` to turn off), matched by street address and never overwriting. Code: `lib/ic-deck/auto.ts`, `app/api/exec-summaries/outbox`, `scripts/outlook-helper/exec-summaries.mjs`.
 
+## Photos and the other hold length
+
+Both live in the deal's Documents under fixed names, and every build uses the latest:
+
+- `IC Exhibit - <slot> - <file>`: a JPEG or PNG photo. The slots are `cover` (one wide photo), `cover-left`, `cover-right`, `site` (Property Snapshots, up to 4), `tenant-logo` and `tenant` (up to 2). They replace the Google imagery and placeholders on slides 1, 6 and 7. With tenant photos, slide 7 drops its lease table, since the rent roll on slide 9 has it.
+- `IC Alternate Hold - <36|60>mo - v<UW version> - <model>`: the model recalculated at the other hold length. It fills the second sensitivity section. One made from an older UW version is left out, with a model check.
+
+They come from two places:
+
+1. **The Hopper helper, automatically.** After each automatic deck (`exec_summary_built`), the helper (`scripts/outlook-helper/exec-inputs.mjs`) handles that UW version once:
+   - It finds the deal folder (as for the F: drive copy) and takes pictures from `09. Pictures`, plus top-level files named for a slot. Slots follow the team's names: `Cover_Left`, `Cover_Right`, `Cover_Single`/`Cover`, `Tenant_Logo`, `Tenant_1`, `Tenant_2`; any other picture in `09. Pictures` is a snapshot. Each is shrunk to 1920 px with Windows Imaging Component (`shrink-photo.ps1`), which also reads WebP and AVIF files saved under a `.jpg` name.
+   - It downloads the workbook and recalculates a copy in Excel (`recalc-hold.ps1`): it writes 36 or 60 into Pro Forma's "Month of Sale" (D) and "Capitalized NOI" (C) cells, found by label, then runs a full recalc so the data tables refresh. This is how South Central's generator does it.
+   - It uploads everything through `/api/exec-summaries/inputs`, and Hopper rebuilds the deck as `(auto draft, photos, 36-mo hold)`, which is copied to `01. Exec Sum` as usual. Photos already on file are not sent again. Turn either part off with `--no-exec-photos` or `--no-exec-holds`.
+2. **The deck panel.** *Photos and logo* uploads (the slot is picked from the file name unless chosen) and lists or removes what is on file. A recalculated workbook attached there is saved to the deal too.
+
 ## Computed site exhibits
 
 - **Slide 5 parcel outline:** the parcel under the pin plus touching parcels with the same owner of record (TxGIO in Texas; county layers in Georgia). Acreage is the assessor's recorded legal area, compared with the underwritten acreage; a difference over 5% is shown in orange.

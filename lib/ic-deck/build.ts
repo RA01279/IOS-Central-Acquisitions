@@ -9,7 +9,9 @@ import { getServiceClient } from "@/lib/supabase";
 import { STAGE_LABELS } from "@/lib/deals";
 import { COMP_POLICY, scoreComps, unitValue, directBuildingRent, isUsableForDistance, haversineMiles } from "@/lib/comps/match";
 import { loadCompEvidence, subjectOf } from "@/lib/comps/evidence";
-import { validateModelSummary } from "@/lib/ic-deck/model";
+import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/ic-deck/model";
+import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
+import { loadDeckPhotos, loadAlternateWorkbook, alternateOf, type DeckPhotos } from "@/lib/ic-deck/exhibits";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
 import type { Picture } from "@/lib/ic-deck/pptx-kit";
 import { parseNarrative } from "@/lib/agents/ic-narrative";
@@ -67,10 +69,12 @@ const sized = (w: number, h: number) => (w >= h ? `640x${Math.round((640 * h) / 
 // Static Maps labels are one character: 1-9, then A-Z.
 const label = (n: number) => (n <= 9 ? String(n) : String.fromCharCode(55 + n));
 
-export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buffer; name: string; warnings: string[] }> {
+export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buffer; name: string; warnings: string[]; exhibits: { photos: number; alternateMonths: number | null } }> {
   let model;
+  let savedVersion: number | null = null;
   try {
     const saved = input.model ? null : await loadSavedDeckModel(input.dealId);
+    savedVersion = saved?.version ?? null;
     model = validateModelSummary(input.model ?? saved?.model);
   } catch (e: any) { throw new BuildError(400, e.message); }
 
@@ -106,6 +110,21 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   const prop: any = Array.isArray(deal.properties) ? deal.properties[0] : deal.properties;
   try { model = bindModelSubject(model, prop?.address ?? ""); }
   catch (error) { throw new BuildError(422, (error as Error).message); }
+  // The other hold length, recalculated in Excel by the helper (or attached in
+  // the panel). Only one made from the current UW version is used.
+  if (!model.sensitivities.alternate) {
+    const alt = await loadAlternateWorkbook(db, input.dealId).catch(() => null);
+    const tag = alt ? alternateOf(alt.fileName) : null;
+    if (alt && tag && savedVersion != null && tag.version !== savedVersion) {
+      model.warnings.push(`The saved ${tag.months}-month hold was recalculated from UW v${tag.version}, not the current v${savedVersion}; it was left out. It is redone when the helper next runs.`);
+    } else if (alt) {
+      try {
+        const alternate = bindModelSubject(extractModel(openWorkbook(alt.bytes), alt.fileName), prop?.address ?? "");
+        model = attachAlternateHold(model, alternate);
+      } catch (error) { model.warnings.push(`The saved alternate-hold workbook (${alt.fileName}) was not used: ${(error as Error).message}`); }
+    }
+  }
+  const photos = await loadDeckPhotos(db, input.dealId).catch((): DeckPhotos => ({ site: [], tenant: [] }));
   let reference: { bytes: Uint8Array; name: string } | undefined;
   if (input.referenceId) {
     if (typeof input.referenceId !== "string" || !UUID.test(input.referenceId)) throw new BuildError(400, "Invalid source deck");
@@ -247,7 +266,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       lastOffer: offers[0] ? { price: Number(offers[0].price), date: String(offers[0].offered_at).slice(0, 10) } : null,
       ddEndOn: deal.dd_end_on ?? null, closingOn: deal.closing_on ?? null, loi,
     },
-    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, narrative, reference, preparedOn: new Date(), taxes,
+    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, narrative, reference, preparedOn: new Date(), taxes,
     site: {
       parcel: parcel ? { acres: parcel.acres, parcelCount: parcel.parcelCount, dealAcres: parcel.dealAcres, matchesDeal: parcel.matchesDeal, owner: parcel.owner, source: parcel.source } : null,
       canvas: canvas && canvasView ? { ...canvas, view: canvasView, legends: { occupancy: OCCUPANCY_COLORS, tenantUse: tenantColors(canvas.tenantUse.map((r) => r.label)), owner: OWNER_COLORS } } : null,
@@ -255,7 +274,8 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
     },
   });
   const name = `${(prop?.address ?? "Deal").replace(/[^\w .-]+/g, "").trim()} - IC Exec Summary (draft).pptx`;
-  return { buffer: Buffer.from(buffer), name, warnings: model.warnings };
+  const photoCount = [photos.cover, photos.coverLeft, photos.coverRight, photos.tenantLogo].filter(Boolean).length + photos.site.length + photos.tenant.length;
+  return { buffer: Buffer.from(buffer), name, warnings: model.warnings, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
 }
 
 /** Store a built deck in the deal's Documents. */

@@ -18,6 +18,7 @@ import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "
 import type { TaxSummary } from "../property-taxes/summary";
 import { MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
 import { REFERENCE_EXHIBIT_SLIDES, validateReference, referenceBudget } from "./reference";
+import type { DeckPhotos } from "./exhibits";
 
 export interface DeckComp {
   n: number;
@@ -74,6 +75,8 @@ export interface IcDeckInput {
   };
   /** Researched property tax bills (Property Taxes workspace), latest year. */
   taxes?: TaxSummary | null;
+  /** Team photos from the deal's Documents (IC Exhibit files); they replace Google imagery and placeholders. */
+  photos?: DeckPhotos;
   maps: Partial<Record<"coverPhoto" | "coverAerial" | "location" | "aerial" | "aerialClose" | "leaseComps" | "saleComps" | "portfolio" | "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", Picture>>;
   preparedOn: Date;
   reference?: { bytes: Uint8Array; name: string };
@@ -184,8 +187,14 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     // side down to the layout's band, then the title block and strategy tags.
     const s = slide();
     s.rect({ x: 0, y: 1.38, w: 10, h: 0.19 }, NAVY);
-    mapOrPlaceholder(s, "coverPhoto", "Cover photo of the property (drone or street view).", { x: 0, y: 1.57, w: 5.25, h: 3.77 });
-    mapOrPlaceholder(s, "coverAerial", "Cover aerial with the parcel outlined.", { x: 5.25, y: 1.57, w: 4.75, h: 3.77 });
+    // Team photos win over Google imagery: one wide photo, or a left/right pair.
+    const ph = input.photos;
+    if (ph?.cover) s.picture(ph.cover, { x: 0, y: 1.57, w: 10, h: 3.77 }, "cover");
+    else {
+      const left = ph?.coverLeft ?? input.maps.coverPhoto, right = ph?.coverRight ?? input.maps.coverAerial;
+      if (left) s.picture(left, { x: 0, y: 1.57, w: 5.25, h: 3.77 }, "cover"); else s.placeholder("Cover photo of the property (drone or street view).", { x: 0, y: 1.57, w: 5.25, h: 3.77 });
+      if (right) s.picture(right, { x: 5.25, y: 1.57, w: 4.75, h: 3.77 }, "cover"); else s.placeholder("Cover aerial with the parcel outlined.", { x: 5.25, y: 1.57, w: 4.75, h: 3.77 });
+    }
     const walt = m.rentRoll.waltYears;
     // In-place rent at least 10% under the model's market rent reads as a mark-to-market play.
     const totals = m.rentRoll.totals;
@@ -201,7 +210,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       s.rect({ x: 6.79, y: 6.58, w: 2.67, h: 0.8 }, "FFFFFF", NAVY, "rect", 4.5);
       s.text([{ runs: [{ text: lease, italic: true }], align: "ctr" }], { x: 6.79, y: 6.58, w: 2.67, h: 0.8 }, { size: 17, bold: true, color: "00B050", anchor: "ctr" });
     }
-    s.notes.push("Draft for IC review. " + source, "Cover images are Google satellite imagery of the recorded pin; replace with drone/site photos.");
+    s.notes.push("Draft for IC review. " + source, ph?.cover || ph?.coverLeft || ph?.coverRight
+      ? "Cover photos are from the deal's Documents (IC Exhibit files); any Google imagery fills a side without one."
+      : "Cover images are Google satellite imagery of the recorded pin; add Cover_Left / Cover_Right (or Cover_Single) to 09. Pictures, or upload them in the deck panel.");
   }
 
   // Property taxes: the model's Year 1 line vs. the latest researched bill.
@@ -334,26 +345,49 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // 6. Property snapshots ------------------------------------------------
   {
     const s = slide("Property Snapshots");
-    [[0.3, 1.45], [5.05, 1.45], [0.3, 4.2], [5.05, 4.2]].forEach(([x, y], i) =>
-      s.placeholder(i === 0 ? "Site photos (building, yard, loading, cranes/power)." : "Site photo.", { x, y, w: 4.65, h: 2.6 }));
+    const site = input.photos?.site ?? [];
+    [[0.3, 1.45], [5.05, 1.45], [0.3, 4.2], [5.05, 4.2]].forEach(([x, y], i) => {
+      const box = { x, y, w: 4.65, h: 2.6 };
+      if (site[i]) s.picture(site[i], box, "cover");
+      else s.placeholder(i === 0 ? "Site photos (building, yard, loading, cranes/power)." : "Site photo.", box);
+    });
   }
 
   // 7. Tenant overview ---------------------------------------------------
   {
     const s = slide("Tenant Overview");
     const t = drafted("tenant"), credit = drafted("tenantCredit");
+    // With a logo the narrative moves right of it; with tenant photos they take
+    // the bottom of the slide and the lease table is left to the rent roll (slide 9).
+    const logo = input.photos?.tenantLogo, shots = (input.photos?.tenant ?? []).slice(0, 2);
+    if (logo) s.picture(logo, { x: 0.3, y: 1.5, w: 2.3, h: 1.3 });
+    const textX = logo ? 2.85 : 0.3, textW = logo ? 6.85 : 9.4;
+    if (shots.length) {
+      s.text([
+        ...(t ? [{ runs: [{ text: tenants.join(", ") || "Tenant", bold: true, color: NAVY }, DRAFT_TAG] } as Para, ...t.bullets.slice(0, credit ? 3 : 5).map((b): Para => ({ runs: [{ text: b }], bullet: true }))]
+          : [OPEN(`${tenants.join(", ") || "tenant"}: business, history, ownership, end markets and use of the site`)]),
+        ...(credit ? [{ runs: [{ text: "Credit — public information only; verify with tenant financials", bold: true, color: NAVY }, DRAFT_TAG], spaceAfter: 1 } as Para, ...credit.bullets.slice(0, 2).map((b): Para => ({ runs: [{ text: b }], bullet: true }))] : []),
+        OPEN("tenant financials reviewed, guaranty and security deposit — do not assert creditworthiness without them"),
+      ], { x: textX, y: 1.45, w: textW, h: 3.15 }, { size: t ? 8.5 : 11 });
+      const w = shots.length === 1 ? 6 : 4.6;
+      shots.forEach((pic, i) => s.picture(pic, { x: shots.length === 1 ? 2 : 0.3 + i * 4.8, y: 4.7, w, h: 2.15 }));
+      s.notes.push("Lease terms are on the Market Leasing Assumptions rent roll (slide 9).");
+      noteDraft(s, "tenant", "Tenant Overview");
+      noteDraft(s, "tenantCredit", "Tenant Credit (public information)");
+    } else {
     s.text([
       ...(t ? [{ runs: [{ text: tenants.join(", ") || "Tenant", bold: true, color: NAVY }, DRAFT_TAG] } as Para, ...t.bullets.slice(0, credit ? 4 : 5).map((b): Para => ({ runs: [{ text: b }], bullet: true }))]
         : [OPEN(`${tenants.join(", ") || "tenant"}: business, history, ownership, end markets and use of the site`)]),
       ...(credit ? [{ runs: [{ text: "Credit — public information only; verify with tenant financials", bold: true, color: NAVY }, DRAFT_TAG], spaceAfter: 1 } as Para, ...credit.bullets.slice(0, 3).map((b): Para => ({ runs: [{ text: b }], bullet: true }))] : []),
       OPEN("tenant financials reviewed, guaranty and security deposit — do not assert creditworthiness without them"),
-    ], { x: 0.3, y: 1.45, w: 9.4, h: t ? (credit ? 3.5 : 3.3) : 1.5 }, { size: t ? (credit ? 9 : 10) : 11 });
+    ], { x: textX, y: 1.45, w: textW, h: t ? (credit ? 3.5 : 3.3) : 1.5 }, { size: t ? (credit ? 9 : 10) : 11 });
     s.table(["Tenant", "SF", "Lease Start", "Expiration", "Remaining (mo.)", "Rent / Yr.", "$ / SF / Yr.", "$ / SF / Mo."],
       m.rentRoll.rows.map((r) => [r.tenant, n0(r.sf), date(r.start), date(r.expiration), n0(r.remainingMonths), usd(r.sbrAnnual), r.sbrAnnual && r.sf ? usd(r.sbrAnnual / r.sf, 2) : "—", r.sbrPsfMonthly == null ? "—" : usd(r.sbrPsfMonthly, 2)]),
       { x: 0.3, y: t ? (credit ? 5.05 : 4.1) : 3.1, w: 9.4, h: 1.2 }, { size: 9, widths: [2.2, 0.9, 1, 1, 1, 1.1, 1, 1], align: ["l", "r", "r", "r", "r", "r", "r", "r"] });
     s.notes.push(source + ": Rent Roll.");
     noteDraft(s, "tenant", "Tenant Overview");
     noteDraft(s, "tenantCredit", "Tenant Credit (public information)");
+    }
   }
 
   // 8. Model — base case -------------------------------------------------
@@ -506,10 +540,14 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
           const rowHeight = Math.min(0.18, 1.12 / (grid.rows.length + 1));
           s.text(index ? "LP Returns" : "Deal Returns", { x, y: y + 0.2, w: 4.72, h: 0.18 }, { size: 9, bold: true, color: NAVY, align: "ctr" });
           supportStrip(x, y + 0.38, index === 1);
-          s.table([delayed ? "Months After Closing" : "Purchase Price", ...grid.cols.map(cap => pct(cap, 2))],
-            grid.rows.map(row => [delayed ? `${row.key} mo. after closing` : millions(row.key), ...row.cells]),
+          // Same shading as the base grids: the base price at the base exit cap.
+          const hlRow = delayed || price === null ? -1 : grid.rows.findIndex(row => Math.abs(row.key - price) < 1);
+          const hlCol = grid.cols.findIndex(cap => m.yields.exitCap !== null && Math.abs(cap - m.yields.exitCap) < 1e-6);
+          s.table([delayed ? "Months After Closing" : "Price / Exit Cap", ...grid.cols.map(cap => pct(cap, 2))],
+            grid.rows.map(row => [delayed ? `${row.key} mo. after closing` : `${millions(row.key)}${m.property.buildingSf ? ` ($${Math.round(row.key / m.property.buildingSf)} PSF)` : ""}`, ...row.cells]),
             { x, y: y + 0.51, w: 4.72, h: 1.12 }, { compact: true, size: Math.min(7.5, rowHeight * 58),
-              widths: [1.6, ...grid.cols.map(() => 1)], align: ["l", ...grid.cols.map(() => "ctr" as const)], rowHeight });
+              widths: [1.6, ...grid.cols.map(() => 1)], align: ["l", ...grid.cols.map(() => "ctr" as const)], rowHeight,
+              highlight: hlRow >= 0 && hlCol >= 0 ? [[hlRow, hlCol + 1]] : [] });
         });
       };
       section(alternateTitle, 3.25, alternate, false);
