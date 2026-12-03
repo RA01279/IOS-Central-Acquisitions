@@ -130,7 +130,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.notes.push(...sec.sources.map((x) => "Source: " + x), ...sec.unverified.map((x) => "Unverified: " + x));
   };
   const slide = (title?: string) => {
-    const s = new SlideBuilder(slides.length + 1);
+    const number = slides.length + 1;
+    const s = new SlideBuilder(number, number >= 8 && number <= 11);
     if (title) { s.title(title); s.pageNumber(); s.footer(footer); }
     slides.push(s);
     return s;
@@ -283,27 +284,27 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const returnsBottom = s.table(["Returns", "Levered LP", "Unlevered", "Levered"], [
       ["IRR", pct(m.returns.lp.irr), pct(m.returns.unlevered.irr), pct(m.returns.levered.irr)],
       ["Equity multiple", mult(m.returns.lp.multiple), mult(m.returns.unlevered.multiple), mult(m.returns.levered.multiple)],
-    ], { x: 0.65, y: 1.38, w: 4.15, h: 0.69 }, { size: 8.5, widths: [1.5, 1, 1, 1], align: ["l", "r", "r", "r"], rowHeight: 0.23 });
+    ], { x: 1.12, y: 1.28, w: 3.4, h: 0.69 }, { size: 7.5, widths: [1.5, 1, 1, 1], align: ["l", "r", "r", "r"], rowHeight: 0.23 });
     const leftBottom = s.table(["Capitalization", "$ Amount", `$/SF ${denominator}`], [
       ...m.capitalization.map((c) => [c.label, usd(c.amount), usd(c.psf, 2)]),
       ["Total Uses", usd(m.totalCost.amount), usd(m.totalCost.psf, 2)],
       ["Loan", usd(m.debt.loan), m.debt.loan && m.property.buildingSf ? usd(m.debt.loan / m.property.buildingSf, 2) : "—"],
       ["Equity", usd(m.debt.equity), m.debt.equity && m.property.buildingSf ? usd(m.debt.equity / m.property.buildingSf, 2) : "—"],
-    ], { x: 0.65, y: returnsBottom + 0.14, w: 4.15, h: 2.2 }, { size: 8.5, widths: [2, 1.2, 1], align: ["l", "r", "r"], emphasis: [m.capitalization.length], rowHeight: Math.min(0.23, 2.2 / (m.capitalization.length + 4)) });
+    ], { x: 1.12, y: returnsBottom + 0.14, w: 3.4, h: 2.2 }, { size: 7.5, widths: [2, 1.2, 1], align: ["l", "r", "r"], emphasis: [m.capitalization.length], rowHeight: Math.min(0.23, 2.2 / (m.capitalization.length + 4)) });
     const dispositionBottom = s.table(["Disposition", "Base Case"], [
       ["Acquisition date", date(m.dates.acquisition)], ["Sale date", date(m.dates.sale)], ["Hold", `${hold ?? "—"} years`],
       ["Exit cap", pct(m.yields.exitCap, 2)],
-    ], { x: 0.65, y: leftBottom + 0.14, w: 4.15, h: 1.15 }, { size: 8.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.23 });
+    ], { x: 1.12, y: leftBottom + 0.14, w: 3.4, h: 1.15 }, { size: 7.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.23 });
     const metricsBottom = s.table(["Summary Metrics", "Base Case"], [
       ["Going-in cap", pct(m.yields.goingIn, 2)], ["Return on cost at exit", pct(m.yields.returnOnCostAtExit, 2)], ["Profit", usd(m.returns.profit)],
-    ], { x: 4.95, y: 1.38, w: 4.4, h: 0.92 }, { size: 8.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.23 });
+    ], { x: 4.62, y: 1.28, w: 3.92, h: 0.92 }, { size: 7.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.23 });
     const leasingBottom = s.table(["Leasing Assumptions", "Base Case"], m.leasing.map(l => [l.label, l.value]),
-      { x: 4.95, y: metricsBottom + 0.14, w: 4.4, h: 2.8 }, { size: 8, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.2 });
+      { x: 4.62, y: metricsBottom + 0.14, w: 3.92, h: 2.8 }, { size: 7.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.2 });
     s.table(["Financing", "Terms"], [
       ["Loan to purchase price", pct(m.debt.ltpp, 2)], ["Loan to cost", pct(m.debt.ltc, 2)],
       ["Rate", `${pct(m.debt.index, 2)} index + ${pct(m.debt.spread, 2)}`],
       ["Interest-only / amortization", `${m.debt.interestOnlyMonths ?? "—"} / ${m.debt.amortizationMonths ?? "—"} months`],
-    ], { x: 4.95, y: leasingBottom + 0.14, w: 4.4, h: 1.15 }, { size: 8.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.23 });
+    ], { x: 4.62, y: leasingBottom + 0.14, w: 3.92, h: 1.15 }, { size: 7.5, widths: [2.4, 1.8], align: ["l", "r"], rowHeight: 0.23 });
     s.notes.push(source + ": ES Summary and Pro Forma (returns, sources and debt).");
     if (tax || modelTax != null) {
       // Property taxes: model vs. the latest researched bill, with exactly what the bill covers.
@@ -315,11 +316,11 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       ];
       // Compact rows when the tables above leave little room before the footer (6.9").
       const rh = y + 0.26 * (rows.length + 1) <= 6.9 ? 0.26 : Math.max(0.17, (6.9 - y) / (rows.length + 1));
-      const taxBottom = s.table(["Other Assumptions · Property Taxes", "$ / year"], rows, { x: 0.65, y, w: 4.15, h: rh * (rows.length + 1) }, { size: 8, widths: [3, 1.1], align: ["l", "r"], rowHeight: rh });
+      const taxBottom = s.table(["Other Assumptions · Property Taxes", "$ / year"], rows, { x: 1.12, y, w: 3.4, h: rh * (rows.length + 1) }, { size: 7.5, widths: [3, 1.1], align: ["l", "r"], rowHeight: rh });
       const lines: Para[] = tax
         ? [{ runs: [{ text: tax.coverage, color: MUTED }] }, ...tax.caveats.slice(0, 3).map((c): Para => ({ runs: [{ text: c, color: "B4541A" }] })), ...(taxFlag ? [{ runs: [{ text: taxFlag, bold: true, color: "B4541A" }] } as Para] : [])]
         : [OPEN("run research on the Property Taxes page or attach the latest bill")];
-      s.text(lines, { x: 0.65, y: taxBottom + 0.04, w: 4.15, h: Math.max(0.18, 6.98 - taxBottom - 0.04) }, { size: 7.5 });
+      s.text(lines, { x: 1.12, y: taxBottom + 0.04, w: 3.4, h: Math.max(0.18, 6.98 - taxBottom - 0.04) }, { size: 7 });
       if (tax) s.notes.push(`Property taxes: Hopper Property Taxes workspace, accounts ${tax.accounts.join(", ")}; history ${tax.history.map((h) => `${h.year} ${h.amount == null ? "incomplete" : usd(h.amount)}`).join(", ")}.`);
     }
   }
@@ -327,21 +328,34 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // 9. Market leasing assumptions ---------------------------------------
   {
     const s = slide("Market Leasing Assumptions – Base Case");
-    const rowHeight = Math.min(0.24, 4.6 / (2 * m.rentRoll.rows.length + 3));
-    s.text("RENT ROLL", { x: 0.3, y: 1.76, w: 9.4, h: 0.2 }, { size: 8, bold: true, fill: NAVY, color: "FFFFFF" });
+    const rowHeight = Math.min(0.24, 4.34 / (2 * m.rentRoll.rows.length + 3));
+    s.text("RENT ROLL", { x: 0.31, y: 1.76, w: 9.37, h: 0.18 }, { size: 7, bold: true, fill: "14213D", color: "FFFFFF" });
     s.table(["Tenant", "Suite", "SF", "% of SF", "Start", "Expiration", "Rem. (mo.)", "MLA", "Renewal", "Downtime"],
       [...m.rentRoll.rows.map((r) => [r.tenant, r.suite ?? "—", n0(r.sf), pct(r.pctSf, 2), date(r.start), date(r.expiration), n0(r.remainingMonths), r.mla ?? "—", pct(r.renewalPct, 2), r.downtimeMonths == null ? "—" : `${r.downtimeMonths} mo.`]),
         ["Total", "", n0(m.rentRoll.totalSf), "", "", "", m.rentRoll.waltYears == null ? "" : `${m.rentRoll.waltYears.toFixed(2)} yr WALT`, "", "", ""]],
       { x: 0.3, y: 1.96, w: 9.4, h: 1.0 }, { size: 8, widths: [1.9, 0.6, 0.8, 0.7, 0.85, 0.85, 1.05, 1.5, 0.7, 0.75], align: ["l", "l", "r", "r", "r", "r", "r", "l", "r", "r"], emphasis: [m.rentRoll.rows.length], rowHeight });
     const y2 = Math.max(4.2, 1.96 + rowHeight * (m.rentRoll.rows.length + 2) + 0.12);
-    s.text("ANNUAL RENT AND LEASING COSTS DURING HOLD", { x: 0.3, y: y2, w: 9.4, h: 0.2 }, { size: 8, bold: true, fill: NAVY, color: "FFFFFF" });
+    s.text("RENT ROLL", { x: 0.31, y: y2, w: 9.37, h: 0.18 }, { size: 7, bold: true, fill: "14213D", color: "FFFFFF" });
+    const rentWidths = [1.6, 1, 0.65, 1, 0.65, 1, 0.65, 0.9, 0.65, 0.9, 0.65, 0.9, 0.65];
+    const totalWidth = rentWidths.reduce((sum, width) => sum + width, 0);
+    let groupX = 0.3 + 9.4 * rentWidths[0] / totalWidth;
+    const groups = [
+      ["Scheduled Base Rent at Closing", 1, 3], ["Market Rent at Closing", 3, 5],
+      ["SBR at New Lease Start", 5, 7], ["Leasing Costs During Hold Period", 7, 13],
+    ] as const;
+    for (const [label, start, end] of groups) {
+      const width = 9.4 * rentWidths.slice(start, end).reduce((sum, value) => sum + value, 0) / totalWidth;
+      s.text(label, { x: groupX, y: y2 + 0.2, w: width, h: 0.24 }, { size: 6.5, align: "ctr", anchor: "ctr" });
+      s.rect({ x: groupX + 0.025, y: y2 + 0.44, w: width - 0.05, h: 0.006 }, "737373");
+      groupX += width;
+    }
     s.table(["Tenant", "Closing Rent", "$ / SF", "Market Rent", "$ / SF", "New Lease Rent", "$ / SF", "TI", "$ / SF", "LC", "$ / SF", "Total Cost", "$ / SF"],
       m.rentRoll.rows.map((r) => {
         const pair = (amount: number | null | undefined) => [usd(amount ?? null), amount != null && r.sf ? usd(amount / r.sf, 2) : "—"];
         return [r.tenant, ...pair(r.sbrAnnual), ...pair(r.marketAnnual), ...pair(r.newLeaseAnnual),
           ...pair(r.leasingCosts?.ti), ...pair(r.leasingCosts?.lc), ...pair(r.leasingCosts?.total)];
       }),
-      { x: 0.3, y: y2 + 0.2, w: 9.4, h: 0.8 }, { size: 6.5, widths: [1.6, 1, 0.65, 1, 0.65, 1, 0.65, 0.9, 0.65, 0.9, 0.65, 0.9, 0.65], align: ["l", ...Array<"r">(12).fill("r")], rowHeight });
+      { x: 0.3, y: y2 + 0.46, w: 9.4, h: 0.8 }, { size: 6.5, widths: rentWidths, align: ["l", ...Array<"r">(12).fill("r")], rowHeight });
     s.notes.push("Rent is annual. TI, leasing commissions and total leasing cost cover the hold period; each per-SF figure uses the tenant SF from the rent roll.");
     s.notes.push(source + ": Rent Roll and Market Leasing Summary. Rent PSF is per building SF; the model's MLA is quoted per month.");
   }
@@ -355,9 +369,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       if (r.format === "psf") return `${usd(v)} PSF`;
       return r.format === "pct" ? pct(v, 2) : n0(v);
     })])];
-    const rh = Math.min(0.235, 5.5 / (rows.length + 1));
-    const width = Math.min(9.4, Math.max(6.2, 2.6 + 0.69 * m.cashFlow.years.length));
-    s.table(["Annual Cash Flow ($)", ...m.cashFlow.years], rows, { x: (10 - width) / 2, y: 1.35, w: width, h: 5.5 },
+    const rh = Math.min(0.235, 5.62 / (rows.length + 1));
+    const width = Math.min(9.4, Math.max(6.22, 2.1 + 0.68 * m.cashFlow.years.length));
+    s.table(["ANNUAL CASH FLOW ($)", ...m.cashFlow.years], rows, { x: (10 - width) / 2, y: 1.28, w: width, h: 5.62 },
       { size: Math.min(8, rh * 59), compact: rows.length > 25, widths: [2.6, ...m.cashFlow.years.map(() => 1)], align: ["l", ...m.cashFlow.years.map(() => "r" as const)], emphasis: m.cashFlow.rows.flatMap((r, i) => (r.emphasis ? [i + dates.length] : [])), sections: m.cashFlow.rows.flatMap((r, i) => r.section ? [i + dates.length] : []), rowHeight: rh });
     s.notes.push(source + ": Memo Pro Forma (annual). Figures as last calculated in Excel.");
   }
@@ -368,6 +382,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const grids = [m.sensitivities.deal, m.sensitivities.lp];
     const sensitivityChecks = m.warnings.filter(w => /sensitivity|data tables/i.test(w) && !/uses the price/i.test(w));
     const holdMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
+    const supportStrip = (x: number, y: number, lp: boolean) => s.text(lp ? "SUPPORT TABLE - LP RETURNS" : "SUPPORT TABLE - DEAL LEVEL RETURNS",
+      { x, y, w: 4.72, h: 0.13 }, { size: 5.5, bold: true, color: "FFFFFF", fill: "14213D", anchor: "ctr" });
     s.text(holdMonths == null ? "Model Hold" : `${holdMonths}-Month Hold`, { x: 0.4, y: 1.42, w: 9.2, h: 0.28 }, { size: 13, bold: true, color: NAVY });
     if (sensitivityChecks.length) {
       s.text([{ runs: [{ text: "Model Check — Recalculate Sensitivities", bold: true, color: NAVY }] },
@@ -377,8 +393,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     grids.forEach((g, gi) => {
       if (sensitivityChecks.length) return;
       const x = gi === 0 ? 0.23 : 5.05;
-      s.text(gi === 0 ? "Deal Returns" : "LP Returns", { x, y: 1.68, w: 4.72, h: 0.25 }, { size: 10, bold: true, color: NAVY, align: "ctr" });
+      s.text(gi === 0 ? "Deal Returns" : "LP Returns", { x, y: 1.60, w: 4.72, h: 0.22 }, { size: 10, bold: true, color: NAVY, align: "ctr" });
       if (!g) { s.placeholder("Price × exit cap sensitivity from the model.", { x, y: 1.95, w: 4.55, h: 1.25 }); return; }
+      supportStrip(x, 1.82, gi === 1);
       // Shade only an exact base-price row; between rows, the note says so.
       const hlRow = price === null ? -1 : g.rows.findIndex((r) => Math.abs(r.key - price) < 1);
       const hlCol = g.cols.findIndex((c) => m.yields.exitCap !== null && Math.abs(c - m.yields.exitCap) < 1e-6);
@@ -399,14 +416,16 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
         [pair.deal, pair.lp].forEach((grid, index) => {
           const x = index ? 5.05 : 0.23;
           const rowHeight = Math.min(0.18, 1.12 / (grid.rows.length + 1));
-          s.table([index ? "LP Returns" : "Deal Returns", ...grid.cols.map(cap => pct(cap, 2))],
+          s.text(index ? "LP Returns" : "Deal Returns", { x, y: y + 0.2, w: 4.72, h: 0.18 }, { size: 9, bold: true, color: NAVY, align: "ctr" });
+          supportStrip(x, y + 0.38, index === 1);
+          s.table([delayed ? "Months After Closing" : "Purchase Price", ...grid.cols.map(cap => pct(cap, 2))],
             grid.rows.map(row => [delayed ? `${row.key} mo. after closing` : millions(row.key), ...row.cells]),
-            { x, y: y + 0.27, w: 4.72, h: 1.12 }, { compact: true, size: Math.min(7.5, rowHeight * 58),
+            { x, y: y + 0.51, w: 4.72, h: 1.12 }, { compact: true, size: Math.min(7.5, rowHeight * 58),
               widths: [1.6, ...grid.cols.map(() => 1)], align: ["l", ...grid.cols.map(() => "ctr" as const)], rowHeight });
         });
       };
-      section(alternateTitle, 3.28, alternate, false);
-      section("Delayed Financing Sensitivities", 4.78, m.sensitivities.delayed, true);
+      section(alternateTitle, 3.25, alternate, false);
+      section("Delayed Financing Sensitivities", 5.02, m.sensitivities.delayed, true);
       if (alternate) s.notes.push(`Alternate hold (${alternate.months} months): ${alternate.source}, cached Deal and LP data tables.`);
       if (m.sensitivities.delayed) s.notes.push(source + ": Snip_DelayedDeal and Snip_DelayedLP, checked against the saved base returns.");
     }
@@ -419,7 +438,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const where = highlightedBase ? `Shaded: the ${usd(price)} base price at the ${pct(m.yields.exitCap, 2)} base exit cap.`
       : !sensitivityChecks.length && below && above && !g0?.rows.some(r => Math.abs(r.key - price!) < 1) ? `The ${usd(price)} base price falls between the ${millions(below.key)} and ${millions(above.key)} rows; base case is ${pct(m.returns.levered.irr)} / ${mult(m.returns.levered.multiple)} (deal), ${pct(m.returns.lp.irr)} / ${mult(m.returns.lp.multiple)} (LP).`
       : `Base case: ${pct(m.returns.levered.irr)} / ${mult(m.returns.levered.multiple)} (deal), ${pct(m.returns.lp.irr)} / ${mult(m.returns.lp.multiple)} (LP).`;
-    s.text([{ runs: [{ text: `${where} Cells read IRR / equity multiple.`, color: MUTED }] }], { x: 0.3, y: 6.5, w: 9.4, h: 0.4 }, { size: 8 });
+    s.text([{ runs: [{ text: `${where} Cells read IRR / equity multiple.`, color: MUTED }] }], { x: 0.3, y: 6.74, w: 9.4, h: 0.25 }, { size: 7 });
     s.notes.push(source + ": Pro Forma support tables (deal level and LP), cached values from Excel's data tables.");
     const stale = m.warnings.filter((w) => /sensitivity|data tables|exit-cap table/i.test(w));
     if (stale.length) s.notes.push(...stale.map((w) => "MODEL CHECK: " + w));

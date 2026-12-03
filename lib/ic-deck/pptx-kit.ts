@@ -48,7 +48,7 @@ export class SlideBuilder {
   pictures: Array<{ rid: string; bytes: Uint8Array; ext: "png" | "jpeg" }> = [];
   private id = 10;
 
-  constructor(readonly number: number) {}
+  constructor(readonly number: number, private readonly underwritingFormat = false) {}
 
   rect(b: Box, fill: string, line?: string, shape: "rect" | "ellipse" = "rect") {
     this.shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${this.id++}" name="${shape === "rect" ? "Panel" : "Dot"}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(b.x)}" y="${emu(b.y)}"/><a:ext cx="${emu(b.w)}" cy="${emu(b.h)}"/></a:xfrm><a:prstGeom prst="${shape}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${line ? `<a:ln w="9525"><a:solidFill><a:srgbClr val="${line}"/></a:solidFill></a:ln>` : "<a:ln><a:noFill/></a:ln>"}</p:spPr></p:sp>`;
@@ -67,6 +67,11 @@ export class SlideBuilder {
 
   /** The navy "> Title" band the Golden Spike deck uses on every body slide. */
   title(title: string) {
+    if (this.underwritingFormat) {
+      this.rect({ x: 0, y: 0.8, w: 10, h: 0.47 }, "10243A");
+      this.text("> " + title, { x: 0.33, y: 0.8, w: 9.4, h: 0.47 }, { size: 17, color: "FFFFFF", bold: true, anchor: "ctr" });
+      return;
+    }
     this.text([{ runs: [{ text: "> " + title }] }], { x: 0, y: 0.8, w: 10, h: 0.47 }, { size: title.length > 60 ? 13 : 16, color: "FFFFFF", bold: true, fill: NAVY, anchor: "ctr" });
   }
 
@@ -85,10 +90,21 @@ export class SlideBuilder {
       const header = ri < 0 || o.sections?.includes(ri);
       const emph = !header && o.emphasis?.includes(ri);
       const hl = !header && o.highlight?.some(([r, c]) => r === ri && c === ci);
-      const fill = header ? NAVY : hl ? "D9E4F2" : ri % 2 ? BAND : "FFFFFF";
-      const color = header ? "FFFFFF" : INK;
+      const exhibit = this.underwritingFormat;
+      const columnHeader = ri < 0 && (this.number === 9 || this.number === 11);
+      const section = Boolean(o.sections?.includes(ri));
+      const fill = exhibit
+        ? columnHeader ? "F0F0F0" : ri < 0 ? "14213D" : hl ? "D4D4D4" : emph && this.number !== 9 ? "EEEEEE" : "FFFFFF"
+        : header ? NAVY : hl ? "D9E4F2" : ri % 2 ? BAND : "FFFFFF";
+      const color = exhibit ? (ri < 0 && !columnHeader ? "FFFFFF" : "111111") : header ? "FFFFFF" : INK;
       const align = o.align?.[ci] ?? "l";
-      const border = emph ? `<a:lnT w="9525"><a:solidFill><a:srgbClr val="${INK}"/></a:solidFill></a:lnT>` : "";
+      const border = exhibit
+        ? ["L", "R", "T", "B"].map(side => {
+          const rule = (side === "B" && columnHeader) || (side === "T" && (emph || section));
+          return rule ? `<a:ln${side} w="5715"><a:solidFill><a:srgbClr val="737373"/></a:solidFill></a:ln${side}>`
+            : `<a:ln${side}><a:noFill/></a:ln${side}>`;
+        }).join("")
+        : emph ? `<a:lnT w="9525"><a:solidFill><a:srgbClr val="${INK}"/></a:solidFill></a:lnT>` : "";
       return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${align}"/><a:r><a:rPr lang="en-US" sz="${Math.round((header ? o.headerSize ?? size : size) * 100)}" b="${header || emph || hl ? 1 : 0}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${esc(text)}</a:t></a:r><a:endParaRPr lang="en-US" sz="${Math.round((header ? o.headerSize ?? size : size) * 100)}"/></a:p></a:txBody><a:tcPr marL="${emu(0.05)}" marR="${emu(0.05)}" marT="${emu(o.compact ? 0 : 0.025)}" marB="${emu(o.compact ? 0 : 0.025)}" anchor="ctr">${border}<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
     };
     const tr = (cells: string[], ri: number) => `<a:tr h="${emu(rowH)}">${cells.map((c, ci) => cell(c, ri, ci)).join("")}</a:tr>`;
