@@ -56,6 +56,37 @@ export function pictureExt(bytes: Uint8Array): "png" | "jpeg" | null {
   return null;
 }
 
+// ---- Excel pictures of the model's snip_ ranges -----------------------------
+// Exported by the helper from the UW version they belong to, exactly as the
+// workbook formats them (as South Central's generator pastes them):
+// snip_overview, snip_model, snip_cashflow, snip_sensitivity_1/_2,
+// snip_delayeddeal/lp, and alt_snip_sensitivity_1/_2 for the other hold.
+export const SNIP_PREFIX = "IC Snip - ";
+export const SNIP_NAME = /^(alt_)?snip_[a-z0-9_]{1,40}$/;
+export const snipFileName = (version: number, name: string) => `${SNIP_PREFIX}v${version} - ${name}.png`;
+export function snipOf(fileName: string): { version: number; name: string } | null {
+  const m = fileName.match(/^IC Snip - v(\d+) - ((?:alt_)?snip_[a-z0-9_]+)\.png$/);
+  return m ? { version: Number(m[1]), name: m[2] } : null;
+}
+export type DeckSnips = Record<string, Picture>;
+
+/** Pictures exported from this UW version only (latest upload of each name). */
+export async function loadDeckSnips(db: Db, dealId: string, version: number): Promise<DeckSnips> {
+  const { data } = await db.from("documents").select("storage_path,file_name,uploaded_at").eq("deal_id", dealId)
+    .like("file_name", `${SNIP_PREFIX}v${version} - %`).order("uploaded_at", { ascending: false }).limit(40);
+  const snips: DeckSnips = {};
+  const latest = new Map<string, Doc>();
+  for (const d of (data ?? []) as Doc[]) { const s = snipOf(d.file_name ?? ""); if (s && s.version === version && !latest.has(s.name)) latest.set(s.name, d); }
+  await Promise.all([...latest].map(async ([name, d]) => {
+    const { data: file } = await db.storage.from("documents").download(d.storage_path);
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (pictureExt(bytes) !== "png") return;
+    snips[name] = { bytes, ext: "png", source: `Excel picture of the model's ${name.replace(/^alt_/, "")} range${name.startsWith("alt_") ? " (other hold length, recalculated)" : ""}, UW v${version}` };
+  }));
+  return snips;
+}
+
 export interface DeckPhotos {
   cover?: Picture; coverLeft?: Picture; coverRight?: Picture;
   site: Picture[]; tenantLogo?: Picture; tenant: Picture[];

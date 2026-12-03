@@ -36,9 +36,22 @@ They come from two places:
 
 1. **The Hopper helper, automatically.** After each automatic deck (`exec_summary_built`), the helper (`scripts/outlook-helper/exec-inputs.mjs`) handles that UW version once:
    - It finds the deal folder (as for the F: drive copy) and takes pictures from `09. Pictures`, plus top-level files named for a slot. Slots follow the team's names: `Cover_Left`, `Cover_Right`, `Cover_Single`/`Cover`, `Tenant_Logo`, `Tenant_1`, `Tenant_2`; any other picture in `09. Pictures` is a snapshot. Each is shrunk to 1920 px with Windows Imaging Component (`shrink-photo.ps1`), which also reads WebP and AVIF files saved under a `.jpg` name.
-   - It downloads the workbook and recalculates a copy in Excel (`recalc-hold.ps1`): it writes 36 or 60 into Pro Forma's "Month of Sale" (D) and "Capitalized NOI" (C) cells, found by label, then runs a full recalc so the data tables refresh. This is how South Central's generator does it.
+   - It downloads the workbook and recalculates a copy in Excel (`excel-exhibits.ps1`): it writes 36 or 60 into Pro Forma's "Month of Sale" (D) and "Capitalized NOI" (C) cells, found by label, then runs a full recalc so the data tables refresh. This is how South Central's generator does it.
    - It uploads everything through `/api/exec-summaries/inputs`, and Hopper rebuilds the deck as `(auto draft, photos, 36-mo hold)`, which is copied to `01. Exec Sum` as usual. Photos already on file are not sent again. Turn either part off with `--no-exec-photos` or `--no-exec-holds`.
 2. **The deck panel.** *Photos and logo* uploads (the slot is picked from the file name unless chosen) and lists or removes what is on file. A recalculated workbook attached there is saved to the deal too.
+
+## Excel pictures of the model (as on the master)
+
+The helper's Excel session (`scripts/outlook-helper/excel-exhibits.ps1`, the same method as South Central's `esg/snips.py`) also exports every `snip_` range as a picture, exactly as the workbook formats it. They are saved as `IC Snip - v<UW version> - <range>.png` and used only for that version:
+
+| Picture | Slide |
+|---|---|
+| `snip_overview` | 2, right side (replaces the redrawn Site / Capitalization / Yields tables) |
+| `snip_model` | 8 |
+| `snip_cashflow` (cropped after the last year with figures) | 10 |
+| `snip_sensitivity_1/_2`, `alt_snip_sensitivity_1/_2`, `snip_delayeddeal/lp` | 11: base hold, other hold, delayed financing (the master's three rows) |
+
+Without them (no helper yet, or a workbook chosen in the browser) these slides fall back to tables redrawn from the model. Alternate-hold pictures identical to the base ones are withheld, because that means the hold change did not recalculate. Excel is visible for about a minute while it copies the pictures, since the clipboard hand-off is unreliable when Excel is hidden.
 
 ## Computed site exhibits
 

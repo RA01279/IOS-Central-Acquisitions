@@ -203,6 +203,30 @@ console.log("PASS: model extraction, model checks, hidden sheets ignored, 24-sli
 }
 console.log("PASS: deal-folder photo naming, helper/Hopper agreement, slot limits, photos placed on cover, snapshots and tenant slides.");
 
+// ---- Excel pictures of the snip_ ranges (as the South Central generator uses) --------
+{
+  const ex = load("lib/ic-deck/exhibits.ts");
+  same(ex.snipOf(ex.snipFileName(7, "alt_snip_sensitivity_2")), { version: 7, name: "alt_snip_sensitivity_2" }, "picture names carry their UW version");
+  assert.equal(ex.snipOf("IC Snip - v7 - ../etc.png"), null, "only snip_ names are accepted");
+  const png = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DAwMAAAA0AAf/2ZwMjAAAAAElFTkSuQmCC", "base64"));
+  const pic = (source, bytes = png) => ({ bytes, ext: "png", source });
+  const other = Uint8Array.from(png); other[other.length - 5] ^= 1;
+  const names = ["snip_overview", "snip_model", "snip_cashflow", "snip_sensitivity_1", "snip_sensitivity_2", "snip_delayeddeal", "snip_delayedlp"];
+  const snips = Object.fromEntries(names.map(n => [n, pic(n)]));
+  const z = new PizZip(deck.renderIcDeck({ ...deckInput, snips: { ...snips, alt_snip_sensitivity_1: pic("alt1", other), alt_snip_sensitivity_2: pic("alt2", other) } }));
+  const sl = (n) => z.file(`ppt/slides/slide${n}.xml`).asText();
+  assert(sl(2).includes('descr="snip_overview"') && !sl(2).includes(">Capitalization<"), "slide 2 shows the model's Overview picture instead of redrawn tables");
+  assert(sl(8).includes('descr="snip_model"') && !sl(8).includes("<a:tbl>"), "slide 8 is the model picture");
+  assert(sl(10).includes('descr="snip_cashflow"') && !sl(10).includes("<a:tbl>"), "slide 10 is the cash flow picture");
+  for (const d of ["snip_sensitivity_1", "snip_sensitivity_2", "alt1", "alt2", "snip_delayeddeal", "snip_delayedlp"]) assert(sl(11).includes(`descr="${d}"`), "slide 11 places " + d);
+  assert(sl(11).includes("5-Year Hold") && sl(11).includes("3-Year Hold"), "hold headings from the model");
+  // Identical alternate pictures: the hold change never took, so they are not shown.
+  const z2 = new PizZip(deck.renderIcDeck({ ...deckInput, snips: { ...snips, alt_snip_sensitivity_1: pic("alt1"), alt_snip_sensitivity_2: pic("alt2") } }));
+  const s11 = z2.file("ppt/slides/slide11.xml").asText();
+  assert(!s11.includes('descr="alt1"') && s11.includes("identical to the base case"), "an alternate identical to the base case is withheld");
+}
+console.log("PASS: Excel pictures of the model on slides 2, 8, 10 and 11; identical alternate withheld.");
+
 // Reuse actual slide packages, not screenshots; financial slides are rebuilt.
 const reference = load("lib/ic-deck/reference.ts");
 const oldDeck = new PizZip(out);

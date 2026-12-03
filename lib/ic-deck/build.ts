@@ -11,7 +11,7 @@ import { COMP_POLICY, scoreComps, unitValue, directBuildingRent, isUsableForDist
 import { loadCompEvidence, subjectOf } from "@/lib/comps/evidence";
 import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/ic-deck/model";
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
-import { loadDeckPhotos, loadAlternateWorkbook, alternateOf, type DeckPhotos } from "@/lib/ic-deck/exhibits";
+import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
 import type { Picture } from "@/lib/ic-deck/pptx-kit";
 import { parseNarrative } from "@/lib/agents/ic-narrative";
@@ -125,6 +125,9 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
     }
   }
   const photos = await loadDeckPhotos(db, input.dealId).catch((): DeckPhotos => ({ site: [], tenant: [] }));
+  // Excel pictures only belong to the saved version they were exported from; a
+  // workbook chosen in the browser gets the redrawn tables instead.
+  const snips = savedVersion != null ? await loadDeckSnips(db, input.dealId, savedVersion).catch((): DeckSnips => ({})) : {};
   let reference: { bytes: Uint8Array; name: string } | undefined;
   if (input.referenceId) {
     if (typeof input.referenceId !== "string" || !UUID.test(input.referenceId)) throw new BuildError(400, "Invalid source deck");
@@ -266,7 +269,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       lastOffer: offers[0] ? { price: Number(offers[0].price), date: String(offers[0].offered_at).slice(0, 10) } : null,
       ddEndOn: deal.dd_end_on ?? null, closingOn: deal.closing_on ?? null, loi,
     },
-    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, narrative, reference, preparedOn: new Date(), taxes,
+    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes,
     site: {
       parcel: parcel ? { acres: parcel.acres, parcelCount: parcel.parcelCount, dealAcres: parcel.dealAcres, matchesDeal: parcel.matchesDeal, owner: parcel.owner, source: parcel.source } : null,
       canvas: canvas && canvasView ? { ...canvas, view: canvasView, legends: { occupancy: OCCUPANCY_COLORS, tenantUse: tenantColors(canvas.tenantUse.map((r) => r.label)), owner: OWNER_COLORS } } : null,

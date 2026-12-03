@@ -18,7 +18,7 @@ import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "
 import type { TaxSummary } from "../property-taxes/summary";
 import { MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
 import { REFERENCE_EXHIBIT_SLIDES, validateReference, referenceBudget } from "./reference";
-import type { DeckPhotos } from "./exhibits";
+import type { DeckPhotos, DeckSnips } from "./exhibits";
 
 export interface DeckComp {
   n: number;
@@ -77,6 +77,8 @@ export interface IcDeckInput {
   taxes?: TaxSummary | null;
   /** Team photos from the deal's Documents (IC Exhibit files); they replace Google imagery and placeholders. */
   photos?: DeckPhotos;
+  /** Excel pictures of the model's snip_ ranges for this UW version (slides 2, 8, 10, 11). */
+  snips?: DeckSnips;
   maps: Partial<Record<"coverPhoto" | "coverAerial" | "location" | "aerial" | "aerialClose" | "leaseComps" | "saleComps" | "portfolio" | "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", Picture>>;
   preparedOn: Date;
   reference?: { bytes: Uint8Array; name: string };
@@ -171,8 +173,10 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   };
   const slide = (title?: string) => {
     const number = slides.length + 1;
-    const s = new SlideBuilder(number, number >= 8 && number <= 11);
-    if (title) { s.title(title); s.pageNumber(); s.footer(footer); }
+    // Title band as on the exec summary master; the draft/build line goes in the
+    // notes, since the master carries no footer.
+    const s = new SlideBuilder(number, true);
+    if (title) { s.title(title); s.pageNumber(); s.notes.push(footer); }
     slides.push(s);
     return s;
   };
@@ -299,7 +303,11 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       ...(holdMonths && m.exit?.salesProceeds ? [body(`Exit at month ${holdMonths} (${monthYearIso(m.dates.sale)}) at a ${pct(m.yields.exitCap, 2)} cap: ${usd(m.exit.salesProceeds)} gross sale price${exitBasis ? ` (${exitBasis})` : ""}; base case ${pct(m.returns.levered.irr)} levered IRR, ${mult(m.returns.levered.multiple)} multiple${m.returns.profit != null ? `, ${usd(m.returns.profit)} profit` : ""}.`)] : []),
       ...taxPara(),
     ], { x: 0.2, y: 2.56, w: 5.45, h: 4.36 }, { size: 8.5 });
-    // Right-hand tables share the space down to the footer; rows shrink for long capitalizations.
+    // Right-hand side: the model's own Overview range as Excel draws it (the
+    // master's layout), else tables sharing the space; rows shrink for long capitalizations.
+    const overview = input.snips?.snip_overview;
+    if (overview) s.picture(overview, { x: 5.85, y: 2.56, w: 3.95, h: 4.6 });
+    else {
     const right = 5.8, w = 3.98;
     const yieldRows = [["Going-in", pct(m.yields.goingIn, 2)],
       ...(m.yields.mtmCap != null ? [["MTM Cap Rate", pct(m.yields.mtmCap, 2)]] : []),
@@ -317,6 +325,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       ["Total", usd(m.totalCost.amount), usd(m.totalCost.psf, 2)],
     ], { x: right, y: siteBottom + 0.08, w, h: rh * (m.capitalization.length + 2) }, { size, widths: [1.7, 1, 0.8], align: ["l", "r", "r"], emphasis: [m.capitalization.length], rowHeight: rh });
     s.table(["Yields", "% Cap Rate"], yieldRows, { x: right, y: capBottom + 0.08, w, h: rh * (yieldRows.length + 1) }, { size, widths: [2.2, 1], align: ["l", "r"], rowHeight: rh });
+    }
     s.notes.push(source + ": ES Summary, Pro Forma returns block and debt terms.", `Hopper deal record: stage ${deal.stageLabel}; LOI terms as last saved.`);
     noteDraft(s, "locationHighlights", "Location Highlights");
     noteDraft(s, "zoning", "Zoning");
@@ -391,7 +400,15 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   }
 
   // 8. Model — base case -------------------------------------------------
-  if (m.modelExhibit) {
+  // The Excel picture of snip_model (exactly the master's slide) when the helper
+  // has exported it for this UW version; else the exhibit or tables redrawn.
+  if (input.snips?.snip_model) {
+    const s = slide("Model – Base Case");
+    s.picture(input.snips.snip_model, { x: 0.3, y: 1.3, w: 9.4, h: 6.1 });
+    if (modelTax != null) s.notes.push("Model Year 1 real estate taxes: " + usd(modelTax) + ".");
+    if (tax) s.notes.push("Latest researched tax bill: " + usd(tax.amount) + " (" + tax.year + "). " + tax.coverage, ...tax.caveats);
+    if (taxFlag) s.notes.push(taxFlag);
+  } else if (m.modelExhibit) {
     const s = slide("Model – Base Case");
     renderAssumptionsExhibit(s, m.modelExhibit);
     s.notes.push(source + ": Assumptions worksheet, workbook-defined snip_model range.");
@@ -485,6 +502,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // 10. Cash flow --------------------------------------------------------
   {
     const s = slide("Cash Flow – Base Case");
+    if (input.snips?.snip_cashflow) {
+      s.picture(input.snips.snip_cashflow, { x: 0.3, y: 1.3, w: 9.4, h: 6.1 });
+    } else {
     const dates = m.cashFlow.yearEnds?.some(Boolean) ? [["Period End", ...m.cashFlow.yearEnds.map(d => date(d))]] : [];
     const rows = [...dates, ...m.cashFlow.rows.map((r) => [r.label, ...r.values.map((v) => {
       if (v === null || (v === 0 && r.format !== "pct")) return r.section ? "" : "—";
@@ -496,10 +516,46 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.table(["ANNUAL CASH FLOW ($)", ...m.cashFlow.years], rows, { x: (10 - width) / 2, y: 1.28, w: width, h: 5.62 },
       { size: Math.min(8, rh * 59), compact: rows.length > 25, widths: [2.6, ...m.cashFlow.years.map(() => 1)], align: ["l", ...m.cashFlow.years.map(() => "r" as const)], emphasis: m.cashFlow.rows.flatMap((r, i) => (r.emphasis ? [i + dates.length] : [])), sections: m.cashFlow.rows.flatMap((r, i) => r.section ? [i + dates.length] : []), rowHeight: rh });
     s.notes.push(source + ": Memo Pro Forma (annual). Figures as last calculated in Excel.");
+    }
   }
 
   // 11. Sensitivities ----------------------------------------------------
-  {
+  const sens = input.snips ?? {};
+  if (sens.snip_sensitivity_1 && sens.snip_sensitivity_2) {
+    // The master's layout: three rows of paired Excel pictures (deal | LP).
+    const s = slide("Sensitivity Analysis – Base Case");
+    const baseMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
+    const altMonths = baseMonths === 60 ? 36 : baseMonths === 36 ? 60 : null;
+    const years = (mo: number | null) => (mo == null ? "Model Hold" : mo % 12 === 0 ? `${mo / 12}-Year Hold` : `${mo}-Month Hold`);
+    const same = (a?: Picture, b?: Picture) => !!a && !!b && a.bytes.length === b.bytes.length && a.bytes.every((v, i) => v === b.bytes[i]);
+    // An "alternate" identical to the base case means the hold change never recalculated.
+    const altOk = sens.alt_snip_sensitivity_1 && sens.alt_snip_sensitivity_2 && !(same(sens.alt_snip_sensitivity_1, sens.snip_sensitivity_1) && same(sens.alt_snip_sensitivity_2, sens.snip_sensitivity_2));
+    const rows: Array<[string, number, [Picture | undefined, Picture | undefined], string]> = [
+      [years(baseMonths), 1.42, [sens.snip_sensitivity_1, sens.snip_sensitivity_2], ""],
+      [years(altMonths), 3.25, altOk ? [sens.alt_snip_sensitivity_1, sens.alt_snip_sensitivity_2] : [undefined, undefined],
+        sens.alt_snip_sensitivity_1 && !altOk ? "Not shown: the recalculated grids came back identical to the base case, so the hold change did not take effect." : "Not shown: the Hopper helper recalculates this hold in Excel after the next model upload."],
+      ["Delayed Financing Sensitivities", 5.08, [sens.snip_delayeddeal, sens.snip_delayedlp], "Not shown: this model has no Snip_DelayedDeal / Snip_DelayedLP ranges."],
+    ];
+    for (const [label, y, [deal, lp], missing] of rows) {
+      s.text(label, { x: 0.4, y, w: 9.2, h: 0.28 }, { size: 13, bold: true, color: NAVY });
+      if (!deal || !lp) { s.text([{ runs: [{ text: missing, italic: true }] }], { x: 0.4, y: y + 0.32, w: 9.2, h: 0.25 }, { size: 9, color: MUTED }); continue; }
+      s.text("Deal Returns", { x: 0.5, y: y + 0.17, w: 4.5, h: 0.25 }, { size: 10, bold: true, color: NAVY, align: "ctr" });
+      s.text("LP Returns", { x: 5.05, y: y + 0.17, w: 4.5, h: 0.25 }, { size: 10, bold: true, color: NAVY, align: "ctr" });
+      s.picture(deal, { x: 0.23, y: y + 0.4, w: 4.77, h: 1.24 });
+      s.picture(lp, { x: 5.05, y: y + 0.4, w: 4.77, h: 1.24 });
+    }
+    // Same lease-roll caveat as the redrawn grids: the shorter hold capitalizes NOI inside a roll.
+    if (altOk && altMonths) {
+      const rolls = m.rentRoll.rows.filter((r) => r.remainingMonths != null && !/vacan/i.test(r.tenant) &&
+        r.remainingMonths < altMonths + 12 && r.remainingMonths + (r.downtimeActualMonths ?? r.downtimeMonths ?? 0) >= altMonths);
+      if (rolls.length) {
+        const caveat = `Caveat: ${rolls.map((r) => `${r.tenant} rolls at month ${r.remainingMonths}`).join("; ")}, inside the capitalized-NOI window (months ${altMonths}-${altMonths + 11}). This hold's exit value is distorted.`;
+        s.text([{ runs: [{ text: caveat, bold: true, color: "B4541A" }] }], { x: 3.2, y: 3.25, w: 6.5, h: 0.24 }, { size: 7.5, align: "r", anchor: "ctr" });
+        s.notes.push(caveat);
+      }
+    }
+    s.notes.push(source + ": Excel pictures of the model's sensitivity ranges (the other hold recalculated in Excel by the Hopper helper, on a copy).");
+  } else {
     const s = slide("Sensitivity Analysis – Base Case");
     const grids = [m.sensitivities.deal, m.sensitivities.lp];
     const sensitivityChecks = m.warnings.filter(w => /sensitivity|data tables/i.test(w) && !/uses the price/i.test(w));
