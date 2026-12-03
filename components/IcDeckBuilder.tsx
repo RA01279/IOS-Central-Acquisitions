@@ -12,6 +12,7 @@ import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
 import { attachAlternateHold, extractModel, type ModelSummary } from "@/lib/ic-deck/model";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { validateReference } from "@/lib/ic-deck/reference";
+import IcDeckExhibits from "@/components/IcDeckExhibits";
 
 const pct = (v: number | null, d = 2) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 const usd = (v: number | null) => (v == null ? "—" : `$${Math.round(v).toLocaleString("en-US")}`);
@@ -111,7 +112,22 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
     setError(null);
     try {
       const alternate = extractModel(openWorkbook(await file.arrayBuffer()), file.name);
-      setModel(attachAlternateHold(model, alternate));
+      const attached = attachAlternateHold(model, alternate);
+      setModel(attached);
+      // Keep it on the deal so later builds (and the automatic drafts) use it too.
+      if (savedVersion != null) {
+        const api = `/api/deals/${dealId}/ic-exhibits`;
+        const post = async (body: object) => {
+          const r = await fetch(api, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error ?? "Upload failed."); return d;
+        };
+        try {
+          const signed = await post({ action: "upload-url", kind: "alternate", ext: "xlsx" });
+          const { error: upErr } = await getSupabaseBrowserClient().storage.from("documents").uploadToSignedUrl(signed.path, signed.token, file);
+          if (upErr) throw upErr;
+          await post({ action: "register", kind: "alternate", months: attached.sensitivities.alternate!.months, path: signed.path, fileName: file.name, size: file.size });
+        } catch (e) { setError(`Attached for this build, but not saved to the deal: ${(e as Error).message}`); }
+      }
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not read the alternate workbook.");
     } finally {
@@ -230,6 +246,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
               {model.sensitivities.alternate && <span>{model.sensitivities.alternate.source}</span>}
             </label>
           )}
+          <IcDeckExhibits dealId={dealId} disabled={building || pendingBuild} />
           <div className="panel-inset">
             <label>Saved source exhibits
               <select value={referenceId} disabled={building || uploading || pendingBuild} onChange={event => setReferenceId(event.target.value)}>

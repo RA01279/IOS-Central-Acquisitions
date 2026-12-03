@@ -114,16 +114,31 @@ export class SlideBuilder {
     return b.y + rowH * (rows.length + 1);
   }
 
-  /** Picture scaled to fit inside the box, centred. Returns where it landed. */
-  picture(pic: Picture, b: Box): Box {
+  /**
+   * Picture scaled to fit inside the box, centred ("contain", for maps and
+   * logos), or filling the box with the overflow cropped evenly ("cover", for
+   * photos in fixed frames). Returns where it landed.
+   */
+  picture(pic: Picture, b: Box, fit: "contain" | "cover" = "contain"): Box {
     const [iw, ih] = imageSize(pic.bytes, pic.ext);
-    const scale = Math.min(b.w / iw, b.h / ih);
-    const w = iw * scale, h = ih * scale;
-    const placed = { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h };
+    let crop = "";
+    let placed: Box;
+    if (fit === "cover") {
+      const scale = Math.max(b.w / iw, b.h / ih);
+      // srcRect is in thousandths of a percent of the source image, per side.
+      const cx = Math.round(((iw * scale - b.w) / (iw * scale) / 2) * 100000);
+      const cy = Math.round(((ih * scale - b.h) / (ih * scale) / 2) * 100000);
+      crop = `<a:srcRect l="${cx}" t="${cy}" r="${cx}" b="${cy}"/>`;
+      placed = { ...b };
+    } else {
+      const scale = Math.min(b.w / iw, b.h / ih);
+      const w = iw * scale, h = ih * scale;
+      placed = { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h };
+    }
     const rid = `rIdImg${this.pictures.length + 1}`;
     this.pictures.push({ rid, bytes: pic.bytes, ext: pic.ext });
     this.notes.push(`Exhibit source: ${pic.source}`);
-    this.shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${this.id++}" name="Exhibit" descr="${esc(pic.source)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${emu(b.x + (b.w - w) / 2)}" y="${emu(b.y + (b.h - h) / 2)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+    this.shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${this.id++}" name="Exhibit" descr="${esc(pic.source)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/>${crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${emu(placed.x)}" y="${emu(placed.y)}"/><a:ext cx="${emu(placed.w)}" cy="${emu(placed.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
     return placed;
   }
 

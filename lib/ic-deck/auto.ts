@@ -22,8 +22,10 @@ import { reap } from "../agents/server";
 export const BUILT_EVENT = "exec_summary_built";
 export const DELIVERED_EVENT = "exec_summary_delivered";
 export const FAILED_EVENT = "exec_summary_failed";
+/** The helper processed a UW version: photos from the deal folder and the recalculated alternate hold. */
+export const INPUTS_EVENT = "exec_summary_inputs";
 
-type Reason = "model_upload" | "research_done";
+type Reason = "model_upload" | "research_done" | "inputs_ready";
 
 /** Public property facts only: no price, returns or rent go to a web-searching agent. */
 export function narrativeRequestText(model: ModelSummary): string {
@@ -67,9 +69,11 @@ export async function autoExecSummary(dealId: string, actorEmail: string, reason
     }
     const version = await latestVersionNumber(dealId);
     const stem = built.name.replace(/ - IC Exec Summary \(draft\)\.pptx$/i, "");
-    const fileName = `${stem} - Exec Summary${version != null ? ` v${version}` : ""} (${narrativeRunId ? "auto draft, researched" : "auto draft"}).pptx`;
+    // Each kind of rebuild gets its own name: the F: drive copy never overwrites.
+    const tags = ["auto draft", narrativeRunId && "researched", built.exhibits.photos && "photos", built.exhibits.alternateMonths && `${built.exhibits.alternateMonths}-mo hold`].filter(Boolean).join(", ");
+    const fileName = `${stem} - Exec Summary${version != null ? ` v${version}` : ""} (${tags}).pptx`;
     const { documentId } = await saveExecSummary(dealId, built.buffer, fileName, email);
-    await logDealEvent(dealId, BUILT_EVENT, { documentId, fileName, version, reason, researched: !!narrativeRunId, checks: built.warnings.slice(0, 20) }, email);
+    await logDealEvent(dealId, BUILT_EVENT, { documentId, fileName, version, reason, researched: !!narrativeRunId, exhibits: built.exhibits, checks: built.warnings.slice(0, 20) }, email);
     return documentId;
   } catch (e) {
     const message = (e as Error)?.message ?? String(e);

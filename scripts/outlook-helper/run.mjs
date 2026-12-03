@@ -1,5 +1,6 @@
 import { startAgentLoop, agentSettings } from "./agents.mjs";
 import { startExecSummaryLoop, DEFAULT_ROOT } from "./exec-summaries.mjs";
+import { startExecInputsLoop } from "./exec-inputs.mjs";
 import { OutlookConnection, searchResult, emailResult } from "./codex.mjs";
 import { fetchOm, fetchComps } from "./om.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -61,7 +62,9 @@ try {
       if (!persisted) {
         await writeFile(configPath, JSON.stringify({ origin: base.origin, token: protect(token) }), { mode: 0o600 });
         persisted = true; stopAgents = startAgentLoop({ base, token, launcher: option("--codex-launcher"), settings: agentSettings(option) });
-        if (!args.includes("--no-exec-summaries")) { startExecSummaryLoop({ base, token, root: option("--exec-summary-root") || DEFAULT_ROOT }); console.log("Exec summaries will be copied to deal folders under " + (option("--exec-summary-root") || DEFAULT_ROOT) + "."); } console.log("Connected to Hopper. Search for an email in Comps.");
+        if (!args.includes("--no-exec-summaries")) { startExecSummaryLoop({ base, token, root: option("--exec-summary-root") || DEFAULT_ROOT }); console.log("Exec summaries will be copied to deal folders under " + (option("--exec-summary-root") || DEFAULT_ROOT) + ".");
+          // Deal-folder photos and the Excel-recalculated alternate hold (--no-exec-photos / --no-exec-holds to skip either).
+          if (process.platform === "win32" && !(args.includes("--no-exec-photos") && args.includes("--no-exec-holds"))) { startExecInputsLoop({ base, token, root: option("--exec-summary-root") || DEFAULT_ROOT, photos: !args.includes("--no-exec-photos"), holds: !args.includes("--no-exec-holds") }); console.log("Exec summaries also get deal-folder photos and the other hold length recalculated in Excel."); } } console.log("Connected to Hopper. Search for an email in Comps.");
       }
       if (job) {
         let result, error;
