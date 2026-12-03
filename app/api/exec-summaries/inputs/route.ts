@@ -16,15 +16,18 @@ import { UUID } from "@/lib/agents/catalog";
 import { logDealEvent } from "@/lib/deals";
 import { BUILT_EVENT, INPUTS_EVENT, autoExecSummary } from "@/lib/ic-deck/auto";
 import { EXHIBIT_PREFIX, isSlot } from "@/lib/ic-deck/exhibits";
-import { exhibitUploadSlot, registerPhoto, registerAlternate } from "@/lib/ic-deck/exhibit-store";
+import { exhibitUploadSlot, registerPhoto, registerAlternate, registerSnip } from "@/lib/ic-deck/exhibit-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 type Ctx = NonNullable<Awaited<ReturnType<typeof workerContext>>>;
+// Pass 2 adds the Excel pictures. A helper that asks for ?pass=2 gets versions done
+// before them again; an older helper (no pass) is never sent the same version twice.
+const INPUTS_PASS = 2;
 
 /** Deals whose deck this helper's owner built in the last 14 days, with the UW version each was built from. */
-async function recentBuilds({ db, helper }: Ctx) {
+async function recentBuilds({ db, helper }: Ctx, minPass = 1) {
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
   const [built, done] = await Promise.all([
     db.from("deal_events").select("deal_id,detail,created_at").eq("event_type", BUILT_EVENT).eq("actor", helper.owner_email)
@@ -32,7 +35,7 @@ async function recentBuilds({ db, helper }: Ctx) {
     db.from("deal_events").select("deal_id,detail").eq("event_type", INPUTS_EVENT).eq("actor", helper.owner_email).gte("created_at", since).limit(500),
   ]);
   if (built.error || done.error) throw new Error("Inputs queue unavailable.");
-  const processed = new Set((done.data ?? []).map((e: any) => `${e.deal_id}:${e.detail?.version}`));
+  const processed = new Set((done.data ?? []).filter((e: any) => (e.detail?.pass ?? 1) >= minPass).map((e: any) => `${e.deal_id}:${e.detail?.version}`));
   const latest = new Map<string, number>();
   for (const e of (built.data ?? []) as any[]) if (!latest.has(e.deal_id) && Number.isInteger(e.detail?.version)) latest.set(e.deal_id, e.detail.version);
   return { latest, processed };
@@ -42,7 +45,7 @@ export async function GET(req: NextRequest) {
   const ctx = await workerContext(req); if (!ctx) return json({ error: "Pairing expired." }, 401);
   const { db } = ctx;
   try {
-    const { latest, processed } = await recentBuilds(ctx);
+    const { latest, processed } = await recentBuilds(ctx, req.nextUrl.searchParams.get("pass") === "2" ? INPUTS_PASS : 1);
     const items = [];
     for (const [dealId, version] of latest) {
       if (processed.has(`${dealId}:${version}`)) continue;
@@ -75,7 +78,7 @@ export async function POST(req: NextRequest) {
   if (!latest.has(body.dealId)) return json({ error: "Unknown deal." }, 404);
   try {
     if (body.action === "upload-url") {
-      const kind = body.kind === "alternate" ? "alternate" : "photo";
+      const kind = body.kind === "alternate" ? "alternate" : body.kind === "snip" ? "snip" : "photo";
       return json(await exhibitUploadSlot(body.dealId, kind, String(body.ext ?? "").toLowerCase()));
     }
     if (body.action !== "done" || !Number.isInteger(body.version)) return json({ error: "Unknown action." }, 400);
@@ -86,13 +89,19 @@ export async function POST(req: NextRequest) {
       try { await registerPhoto(body.dealId, p.slot, p.path, String(p.fileName ?? "photo").slice(0, 200), helper.owner_email); added++; }
       catch (e) { errors.push(`${p.fileName}: ${(e as Error).message}`); }
     }
+    let snips = 0;
+    for (const p of Array.isArray(body.snips) ? body.snips.slice(0, 20) : []) {
+      if (typeof p?.name !== "string" || typeof p?.path !== "string") { errors.push("bad picture entry"); continue; }
+      try { await registerSnip(body.dealId, body.version, p.name, p.path, helper.owner_email); snips++; added++; }
+      catch (e) { errors.push(`${p.name}: ${(e as Error).message}`); }
+    }
     const alt = body.alternate;
     if (alt && typeof alt.path === "string") {
       try { await registerAlternate(body.dealId, Number(alt.months), body.version, alt.path, String(alt.fileName ?? "model.xlsx").slice(0, 200), Number(alt.size) || 0, helper.owner_email); added++; }
       catch (e) { errors.push(`alternate hold: ${(e as Error).message}`); }
     }
     const notes = (Array.isArray(body.notes) ? body.notes : []).filter((n: unknown) => typeof n === "string").slice(0, 10).map((n: string) => n.slice(0, 300));
-    await logDealEvent(body.dealId, INPUTS_EVENT, { version: body.version, added, alternateMonths: alt ? Number(alt.months) || null : null, notes, errors }, helper.owner_email);
+    await logDealEvent(body.dealId, INPUTS_EVENT, { version: body.version, pass: body.pass === INPUTS_PASS ? INPUTS_PASS : 1, added, snips, alternateMonths: alt ? Number(alt.months) || null : null, notes, errors }, helper.owner_email);
     // New photos or a recalculated hold: rebuild so the deck (and its F: drive copy) has them.
     const rebuilt = added ? await autoExecSummary(body.dealId, helper.owner_email, "inputs_ready") : null;
     return json({ ok: true, added, errors, rebuilt });

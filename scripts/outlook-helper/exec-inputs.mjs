@@ -52,7 +52,7 @@ export function choosePictures(files, onFile) {
 
 function powershell(script, args, timeoutMs) {
   return new Promise((resolve) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(HERE, script), ...args], { windowsHide: true });
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", join(HERE, script), ...args], { windowsHide: true });
     let out = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });
@@ -75,7 +75,7 @@ async function listPictures(folder) {
 export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = true, photos = true }) {
   let stopped = false;
   const call = async (method, body) => {
-    const response = await fetch(new URL("/api/exec-summaries/inputs", base), {
+    const response = await fetch(new URL("/api/exec-summaries/inputs" + (method === "GET" ? "?pass=2" : ""), base), {
       method, redirect: "error", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(body?.action === "done" ? 150000 : 20000),
     });
@@ -112,26 +112,34 @@ export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = 
         }
       }
     }
-    if (holds && item.model) {
+    const snips = [];
+    if (item.model) {
+      // One Excel session on a copy: pictures of every snip_ range, then (unless
+      // turned off) the other hold length and its sensitivity pictures.
       try {
         const input = join(work, "model" + (extname(item.model.fileName) || ".xlsx"));
-        const output = join(work, "model-alternate.xlsx");
+        const altPath = join(work, "model-alternate.xlsx");
+        const pics = join(work, "snips");
+        await mkdir(pics, { recursive: true });
         const r0 = await fetch(item.model.url, { signal: AbortSignal.timeout(120000) });
         if (!r0.ok) throw new Error(`download ${r0.status}`);
         await writeFile(input, new Uint8Array(await r0.arrayBuffer()));
-        const r = await powershell("recalc-hold.ps1", ["-InPath", input, "-OutPath", output], 10 * 60000);
-        const hold = r.out.match(/HOLD (\d+) (\d+)/);
-        if (r.code === 3) notes.push(`Alternate hold skipped: ${r.out.replace(/^SKIP /, "")}.`);
-        else if (r.code !== 0 || !hold) throw new Error(r.out.split("\n").filter(Boolean).pop() || "Excel did not finish");
-        else {
-          const bytes = await readFile(output);
-          const path = await upload(item.dealId, "alternate", "xlsx", bytes);
-          alternate = { months: Number(hold[2]), path, fileName: item.model.fileName, size: (await stat(output)).size };
+        const r = await powershell("excel-exhibits.ps1", ["-InPath", input, "-OutDir", pics, "-AltPath", altPath, ...(holds ? [] : ["-NoHold"])], 10 * 60000);
+        for (const name of (await readdir(pics)).filter((n) => /^(alt_)?snip_[a-z0-9_]+\.png$/.test(n))) {
+          try { snips.push({ name: name.replace(/\.png$/, ""), path: await upload(item.dealId, "snip", "png", await readFile(join(pics, name))) }); }
+          catch (e) { notes.push(`${name}: ${e?.message ?? e}`); }
         }
-      } catch (e) { notes.push(`Alternate hold not recalculated: ${e?.message ?? e}`); }
+        const hold = r.out.match(/HOLD (\d+) (\d+)/), skipped = r.out.match(/SKIPHOLD (.+)/);
+        if (r.code !== 0) notes.push(`Excel did not finish: ${r.out.split("\n").filter(Boolean).pop() || "unknown error"}`);
+        else if (skipped && holds) notes.push(`Alternate hold skipped: ${skipped[1].trim()}.`);
+        else if (hold) {
+          const path = await upload(item.dealId, "alternate", "xlsx", await readFile(altPath));
+          alternate = { months: Number(hold[2]), path, fileName: item.model.fileName, size: (await stat(altPath)).size };
+        }
+      } catch (e) { notes.push(`Excel pictures not made: ${e?.message ?? e}`); }
     }
-    const result = await call("POST", { action: "done", dealId: item.dealId, version: item.version, photos: sent, alternate, notes });
-    console.log(`Exec summary inputs for ${item.address}: ${sent.length} photo(s)${alternate ? `, ${alternate.months}-month hold` : ""}${notes.length ? ` (${notes.length} note(s))` : ""}${result.rebuilt ? "; deck rebuilt" : ""}.`);
+    const result = await call("POST", { action: "done", pass: 2, dealId: item.dealId, version: item.version, photos: sent, snips, alternate, notes });
+    console.log(`Exec summary inputs for ${item.address}: ${sent.length} photo(s), ${snips.length} Excel picture(s)${alternate ? `, ${alternate.months}-month hold` : ""}${notes.length ? ` (${notes.length} note(s): ${notes.join("; ")})` : ""}${result.rebuilt ? "; deck rebuilt" : ""}.`);
   }
 
   void (async () => {
