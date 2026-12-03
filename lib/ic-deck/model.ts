@@ -38,11 +38,13 @@ export interface RentRollRow {
   mla: string | null;
   renewalPct: number | null;
   downtimeMonths: number | null;
+  downtimeActualMonths?: number | null;
   sbrAnnual: number | null;
   sbrPsfMonthly: number | null;
   marketAnnual: number | null;
   marketPsfMonthly: number | null;
   newLeaseAnnual: number | null;
+  rentCheck?: number | null;
   leasingCosts?: { ti: number | null; lc: number | null; total: number | null };
 }
 export interface CashFlowRow { label: string; values: Array<number | null>; emphasis?: boolean; section?: boolean; format?: "pct" | "psf" }
@@ -61,6 +63,8 @@ export interface ModelSummary {
   };
   capitalization: Array<{ label: string } & Money>;
   totalCost: Money;
+  /** Workbook's Assumptions print area, stored as display text for PowerPoint. */
+  modelExhibit?: string[][];
   yields: { goingIn: number | null; returnOnCostAtExit: number | null; exitCap: number | null };
   returns: { holdYears: number | null; holdMonths?: number | null; levered: Ret; unlevered: Ret; lp: Ret; profit: number | null };
   dates: { acquisition: string | null; sale: string | null };
@@ -69,7 +73,8 @@ export interface ModelSummary {
     index: number | null; spread: number | null; interestOnlyMonths: number | null; amortizationMonths: number | null;
   };
   leasing: Array<{ label: string; value: string }>;
-  rentRoll: { rows: RentRollRow[]; totalSf: number | null; waltYears: number | null };
+  rentRoll: { rows: RentRollRow[]; totalSf: number | null; waltYears: number | null;
+    totals?: Pick<RentRollRow, "tenant" | "suite" | "sf" | "pctSf" | "sbrAnnual" | "marketAnnual" | "newLeaseAnnual" | "rentCheck" | "leasingCosts"> };
   cashFlow: { years: string[]; yearEnds?: Array<string | null>; rows: CashFlowRow[] };
   /** Year 1 real estate taxes (positive), from Memo Pro Forma; absent in older summaries. */
   realEstateTaxes?: number | null;
@@ -323,9 +328,44 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
     version: MODEL_VERSION,
     source: { fileName, modelDate: book.savedAt ?? null },
     property, capitalization, totalCost, yields, returns, dates, debt, leasing, rentRoll, cashFlow, realEstateTaxes,
+    modelExhibit: readModelExhibit(book, price, returns.levered.irr, warnings),
     sensitivities: { deal, lp, delayed },
     warnings,
   };
+}
+
+function readModelExhibit(book: Workbook, price: number | null, irr: number | null, warnings: string[]): string[][] | undefined {
+  const range = book.namedRange?.("snip_model");
+  if (!range || range.sheet.name.trim().toLowerCase() !== "assumptions" || range.right - range.left !== 12 ||
+      range.bottom - range.top > 65 || price === null || irr === null || warnings.some(w => /exit-cap table/i.test(w))) return;
+  const { sheet, top, bottom, left } = range;
+  const exhibitPrice = find(sheet, /^Purchase Price$/i, { col: left, after: top - 1, before: bottom + 1 });
+  const exhibitIrr = find(sheet, /^IRR$/i, { col: left, after: top - 1, before: bottom + 1 });
+  const amount = exhibitPrice && num(sheet.at(exhibitPrice.row, left + 5));
+  const result = exhibitIrr && num(sheet.at(exhibitIrr.row, left + 5));
+  if (amount == null || result == null || Math.abs(amount - price) > 1 || Math.abs(result - irr) > 0.0005) {
+    warnings.push("The workbook's Assumptions exhibit does not match the saved purchase price and levered IRR.");
+    return;
+  }
+  return Array.from({ length: bottom - top + 1 }, (_, row) =>
+    Array.from({ length: 13 }, (_, col) => {
+      const value = sheet.at(top + row, left + col);
+      if (typeof value !== "number") return str(value) ?? "";
+      const [format, , zero] = (sheet.numberFormat?.(top + row, left + col) ?? "").split(";");
+      if (value === 0 && zero?.includes('"-"')) return "–";
+      if (/[dmy]\/[dmy]/i.test(format)) {
+        const iso = excelDate(value);
+        if (iso) return new Date(iso + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC" });
+      }
+      const clean = format.replace(/\[[^\]]*]/g, "").replace(/"[^"]*"/g, "");
+      const decimals = clean.match(/\.([#0]+)/)?.[1].length ?? 0;
+      const percent = clean.includes("%");
+      const digits = Math.abs(value * (percent ? 100 : 1)).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+      const prefix = format.match(/^\s*"([^"]*)"/)?.[1] ?? (format.includes("$") ? "$" : "");
+      const suffix = percent ? "%" : format.includes("\\x") ? "x" : format.match(/[#0][^"]*"([^"]*)"/)?.[1] ?? "";
+      const display = prefix + digits + (/^(?:Months|PSF)\b/i.test(suffix) ? " " : "") + suffix;
+      return value < 0 ? '(' + display + ')' : display;
+    }));
 }
 
 function readRentRoll(rr: Sheet, warnings: string[]): ModelSummary["rentRoll"] {
@@ -354,6 +394,12 @@ function readRentRoll(rr: Sheet, warnings: string[]): ModelSummary["rentRoll"] {
   const at = (r: number, c: number | null) => (c === null ? null : rr.at(r, c));
   const rows: RentRollRow[] = [];
   let totalRow: number | null = null;
+  const rentDetail = (r: number) => ({
+    sbrAnnual: num(at(r, sbr)), sbrPsfMonthly: sbr === null ? null : num(at(r, sbr + 1)),
+    marketAnnual: num(at(r, market)), marketPsfMonthly: market === null ? null : num(at(r, market + 1)),
+    newLeaseAnnual: num(at(r, newLease)), rentCheck: num(at(r, col("Check"))),
+    leasingCosts: { ti: num(at(r, ti)), lc: num(at(r, lc)), total: num(at(r, total)) },
+  });
   for (let r = header.row + 1; r < header.row + 80; r++) {
     const label = str(rr.at(r, 2));
     if (!label) continue;
@@ -372,10 +418,8 @@ function readRentRoll(rr: Sheet, warnings: string[]): ModelSummary["rentRoll"] {
       mla: str(at(r, col("MLA Name"))),
       renewalPct: num(at(r, col("Renewal %"))),
       downtimeMonths: num(at(r, col("Downtime"))),
-      sbrAnnual: num(at(r, sbr)), sbrPsfMonthly: sbr === null ? null : num(at(r, sbr + 1)),
-      marketAnnual: num(at(r, market)), marketPsfMonthly: market === null ? null : num(at(r, market + 1)),
-      newLeaseAnnual: num(at(r, newLease)),
-      leasingCosts: { ti: num(at(r, ti)), lc: num(at(r, lc)), total: num(at(r, total)) },
+      downtimeActualMonths: num(at(r, col("DT Actual"))),
+      ...rentDetail(r),
     });
   }
   if (!rows.length) warnings.push("The rent roll has no tenant rows.");
@@ -383,6 +427,8 @@ function readRentRoll(rr: Sheet, warnings: string[]): ModelSummary["rentRoll"] {
     rows,
     totalSf: totalRow ? num(at(totalRow, col("SF"))) : null,
     waltYears: totalRow ? num(at(totalRow, col("Remaining Term (mo.)"))) : null,
+    totals: totalRow && rows.length ? { ...rentDetail(totalRow), tenant: "Total", suite: null,
+      sf: num(at(totalRow, col("SF"))), pctSf: num(at(totalRow, col("% of SF"))) } : undefined,
   };
 }
 
@@ -556,6 +602,8 @@ export function validateModelSummary(value: unknown): ModelSummary {
   }
   for (const key of ["capitalization", "leasing", "warnings"] as const) if (!Array.isArray(m[key])) fail(`missing ${key}`);
   if (!Array.isArray(m.rentRoll.rows) || !Array.isArray(m.cashFlow.rows) || !Array.isArray(m.cashFlow.years)) fail("bad tables");
+  if (m.modelExhibit != null && (!Array.isArray(m.modelExhibit) || !m.modelExhibit.length || m.modelExhibit.length > 66 ||
+    m.modelExhibit.some(row => !Array.isArray(row) || row.length !== 13 || row.some(cell => typeof cell !== "string")))) fail("bad model exhibit");
   if (m.cashFlow.yearEnds != null && (!Array.isArray(m.cashFlow.yearEnds) || m.cashFlow.yearEnds.length !== m.cashFlow.years.length ||
     m.cashFlow.yearEnds.some(value => value !== null && typeof value !== "string"))) fail("bad cash flow dates");
   const checkScenarioGrid = (grid: Grid | undefined) => {

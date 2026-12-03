@@ -54,15 +54,15 @@ export class SlideBuilder {
     this.shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${this.id++}" name="${shape === "rect" ? "Panel" : "Dot"}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(b.x)}" y="${emu(b.y)}"/><a:ext cx="${emu(b.w)}" cy="${emu(b.h)}"/></a:xfrm><a:prstGeom prst="${shape}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${line ? `<a:ln w="9525"><a:solidFill><a:srgbClr val="${line}"/></a:solidFill></a:ln>` : "<a:ln><a:noFill/></a:ln>"}</p:spPr></p:sp>`;
   }
 
-  text(input: TextInput, b: Box, o: { size?: number; color?: string; bold?: boolean; fill?: string; anchor?: "t" | "ctr" | "b"; align?: "l" | "ctr" | "r"; autofit?: boolean; name?: string } = {}) {
+  text(input: TextInput, b: Box, o: { size?: number; color?: string; bold?: boolean; fill?: string; anchor?: "t" | "ctr" | "b"; align?: "l" | "ctr" | "r"; autofit?: boolean; name?: string; compact?: boolean } = {}) {
     const size = o.size ?? 11;
     const paras = toParas(input).map((p) => {
       const bullet = p.bullet ? `marL="171450" indent="-171450"><a:buFont typeface="Arial"/><a:buChar char="•"/>` : `marL="0" indent="0"><a:buNone/>`;
       const runs = p.runs.map((r) => `<a:r><a:rPr lang="en-US" sz="${Math.round((r.size ?? size) * 100)}" b="${(r.bold ?? o.bold) ? 1 : 0}"${r.italic ? ' i="1"' : ""} dirty="0"><a:solidFill><a:srgbClr val="${r.color ?? o.color ?? INK}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${esc(r.text)}</a:t></a:r>`).join("");
-      return `<a:p><a:pPr algn="${p.align ?? o.align ?? "l"}" ${bullet}<a:spcAft><a:spcPts val="${(p.spaceAfter ?? 3) * 100}"/></a:spcAft></a:pPr>${runs}<a:endParaRPr lang="en-US" sz="${size * 100}"/></a:p>`;
+      return `<a:p><a:pPr algn="${p.align ?? o.align ?? "l"}" ${bullet}<a:spcAft><a:spcPts val="${(p.spaceAfter ?? (o.compact ? 0 : 3)) * 100}"/></a:spcAft></a:pPr>${runs}<a:endParaRPr lang="en-US" sz="${Math.round(size * 100)}"/></a:p>`;
     }).join("");
     const fill = o.fill ? `<a:solidFill><a:srgbClr val="${o.fill}"/></a:solidFill>` : "<a:noFill/>";
-    this.shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${this.id++}" name="${esc(o.name ?? "Text")}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(b.x)}" y="${emu(b.y)}"/><a:ext cx="${emu(b.w)}" cy="${emu(b.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fill}<a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="${emu(0.07)}" rIns="${emu(0.07)}" tIns="${emu(0.04)}" bIns="${emu(0.04)}" anchor="${o.anchor ?? "t"}">${o.autofit === false ? "" : "<a:normAutofit/>"}</a:bodyPr><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+    this.shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${this.id++}" name="${esc(o.name ?? "Text")}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(b.x)}" y="${emu(b.y)}"/><a:ext cx="${emu(b.w)}" cy="${emu(b.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fill}<a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="${emu(o.compact ? 0.015 : 0.07)}" rIns="${emu(o.compact ? 0.015 : 0.07)}" tIns="${emu(o.compact ? 0 : 0.04)}" bIns="${emu(o.compact ? 0 : 0.04)}" anchor="${o.anchor ?? "t"}">${o.autofit === false ? "" : "<a:normAutofit/>"}</a:bodyPr><a:lstStyle/>${paras}</p:txBody></p:sp>`;
   }
 
   /** The navy "> Title" band the Golden Spike deck uses on every body slide. */

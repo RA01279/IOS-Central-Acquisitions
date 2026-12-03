@@ -98,6 +98,42 @@ const millions = (v: number) => `$${(v / 1e6).toFixed(2)}M`;
 const OPEN = (what: string): Para => ({ runs: [{ text: `[Analyst: ${what}]`, color: "B4541A", italic: true }] });
 const DRAFT_TAG = { text: "  Sourced draft — verify", color: "B4541A", italic: true, bold: false, size: 7 };
 
+function renderAssumptionsExhibit(slide: SlideBuilder, rows: string[][]) {
+  const sections = /^(RETURNS|CAPITALIZATION|DISPOSITION|INFLATION AND VACANCY \/ CREDIT LOSS ASSUMPTIONS|EXIT CAP SENSITIVITY|SUMMARY METRICS|LEASING ASSUMPTIONS|FINANCING|OTHER ASSUMPTIONS)$/;
+  const rowHeight = Math.min(0.103, 5.69 / rows.length);
+  const font = Math.min(5.7, rowHeight * 56);
+  const blocks = [
+    { x: 1.12, widths: [1.18, 0.26, 0.47, 0.55, 0.47, 0.47], offset: 0 },
+    { x: 4.62, widths: [1.25, 0.57, 0.54, 0.71, 0.85, 0.31], offset: 7 },
+  ];
+  for (const { x, widths, offset } of blocks) {
+    const edges = [x];
+    for (const width of widths) edges.push(edges.at(-1)! + width);
+    rows.forEach((row, index) => {
+      const values = row.slice(offset, offset + widths.length);
+      if (!values.some(Boolean)) return;
+      const y = 1.28 + index * rowHeight;
+      const width = edges.at(-1)! - x - (offset === 7 && !values.at(-1) ? widths.at(-1)! : 0);
+      const label = values[0];
+      const band = sections.test(label);
+      const total = /^(total |subtotal|all-in rate)/i.test(label);
+      const returns = offset === 0 && /^(IRR|Profit|Multiple|Avg\. Cash-on-Cash)$/i.test(label);
+      if (band || returns || total) slide.rect({ x, y, w: width, h: rowHeight }, band ? "14213D" : returns ? "DADADA" : "F0F0F0");
+      if (total) slide.rect({ x, y, w: width, h: 0.004 }, "737373");
+      values.forEach((value, column) => {
+        if (!value) return;
+        const next = values.findIndex((cell, i) => i > column && Boolean(cell));
+        const end = column === 0 ? (next < 0 ? widths.length : next) : column + 1;
+        const cellWidth = edges[end] - edges[column];
+        const cellFont = Math.min(font, (cellWidth - 0.035) * 72 / (0.52 * value.length));
+        slide.text(value, { x: edges[column], y, w: cellWidth, h: rowHeight },
+          { size: cellFont, bold: band || total || returns, color: band ? "FFFFFF" : "111111",
+            align: column === 0 ? "l" : "r", anchor: "ctr", compact: true });
+      });
+    });
+  }
+}
+
 export function renderIcDeck(input: IcDeckInput): Buffer {
   const { model: m, deal } = input;
   const zip = input.reference
@@ -279,7 +315,14 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   }
 
   // 8. Model — base case -------------------------------------------------
-  {
+  if (m.modelExhibit) {
+    const s = slide("Model – Base Case");
+    renderAssumptionsExhibit(s, m.modelExhibit);
+    s.notes.push(source + ": Assumptions worksheet, workbook-defined snip_model range.");
+    if (modelTax != null) s.notes.push("Model Year 1 real estate taxes: " + usd(modelTax) + ".");
+    if (tax) s.notes.push("Latest researched tax bill: " + usd(tax.amount) + " (" + tax.year + "). " + tax.coverage, ...tax.caveats);
+    if (taxFlag) s.notes.push(taxFlag);
+  } else {
     const s = slide("Model – Base Case");
     const returnsBottom = s.table(["Returns", "Levered LP", "Unlevered", "Levered"], [
       ["IRR", pct(m.returns.lp.irr), pct(m.returns.unlevered.irr), pct(m.returns.levered.irr)],
@@ -328,34 +371,36 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // 9. Market leasing assumptions ---------------------------------------
   {
     const s = slide("Market Leasing Assumptions – Base Case");
-    const rowHeight = Math.min(0.24, 4.34 / (2 * m.rentRoll.rows.length + 3));
+    const rowHeight = Math.min(0.24, 3.94 / (2 * m.rentRoll.rows.length + 4));
+    const rentTop = 2.35;
     s.text("RENT ROLL", { x: 0.31, y: 1.76, w: 9.37, h: 0.18 }, { size: 7, bold: true, fill: "14213D", color: "FFFFFF" });
-    s.table(["Tenant", "Suite", "SF", "% of SF", "Start", "Expiration", "Rem. (mo.)", "MLA", "Renewal", "Downtime"],
-      [...m.rentRoll.rows.map((r) => [r.tenant, r.suite ?? "—", n0(r.sf), pct(r.pctSf, 2), date(r.start), date(r.expiration), n0(r.remainingMonths), r.mla ?? "—", pct(r.renewalPct, 2), r.downtimeMonths == null ? "—" : `${r.downtimeMonths} mo.`]),
-        ["Total", "", n0(m.rentRoll.totalSf), "", "", "", m.rentRoll.waltYears == null ? "" : `${m.rentRoll.waltYears.toFixed(2)} yr WALT`, "", "", ""]],
-      { x: 0.3, y: 1.96, w: 9.4, h: 1.0 }, { size: 8, widths: [1.9, 0.6, 0.8, 0.7, 0.85, 0.85, 1.05, 1.5, 0.7, 0.75], align: ["l", "l", "r", "r", "r", "r", "r", "l", "r", "r"], emphasis: [m.rentRoll.rows.length], rowHeight });
-    const y2 = Math.max(4.2, 1.96 + rowHeight * (m.rentRoll.rows.length + 2) + 0.12);
+    s.table(["Tenant", "Suite / Bldg.", "SF", "% of SF", "Lease Start", "Lease Expiration", "Remaining Term (mo.)", "MLA Name", "Renewal %", "Downtime", "DT Actual"],
+      [...m.rentRoll.rows.map((r) => [r.tenant, r.suite ?? "—", n0(r.sf), pct(r.pctSf, 1), date(r.start), date(r.expiration), n0(r.remainingMonths), r.mla ?? "—", pct(r.renewalPct, 0), n0(r.downtimeMonths), n0(r.downtimeActualMonths ?? null)]),
+        ["Total", "", n0(m.rentRoll.totalSf), pct(m.rentRoll.totals?.pctSf ?? null, 1), "", "", m.rentRoll.waltYears == null ? "" : `${m.rentRoll.waltYears.toFixed(2)} yr WALT`, "", "", "", ""]],
+      { x: 0.3, y: rentTop, w: 9.4, h: 1.0 }, { size: 7, widths: [2.05, 0.8, 0.7, 0.7, 0.8, 0.86, 1.12, 1.13, 0.7, 0.7, 0.65], align: ["l", "l", "r", "r", "r", "r", "r", "l", "r", "r", "r"], emphasis: [m.rentRoll.rows.length], rowHeight });
+    const y2 = Math.max(4.2, rentTop + rowHeight * (m.rentRoll.rows.length + 2) + 0.12);
     s.text("RENT ROLL", { x: 0.31, y: y2, w: 9.37, h: 0.18 }, { size: 7, bold: true, fill: "14213D", color: "FFFFFF" });
-    const rentWidths = [1.6, 1, 0.65, 1, 0.65, 1, 0.65, 0.9, 0.65, 0.9, 0.65, 0.9, 0.65];
+    const rentWidths = [1.6, 0.75, 1, 0.62, 1, 0.62, 0.52, 1, 0.62, 0.9, 0.62, 0.9, 0.62, 0.9, 0.62];
     const totalWidth = rentWidths.reduce((sum, width) => sum + width, 0);
-    let groupX = 0.3 + 9.4 * rentWidths[0] / totalWidth;
+    let groupX = 0.3 + 9.4 * (rentWidths[0] + rentWidths[1]) / totalWidth;
     const groups = [
-      ["Scheduled Base Rent at Closing", 1, 3], ["Market Rent at Closing", 3, 5],
-      ["SBR at New Lease Start", 5, 7], ["Leasing Costs During Hold Period", 7, 13],
+      ["Scheduled Base Rent at Closing", 2, 4], ["Market Rent at Closing", 4, 6],
+      ["SBR at New Lease Start", 7, 9], ["Leasing Costs During Hold Period", 9, 15],
     ] as const;
     for (const [label, start, end] of groups) {
+      if (start === 7) groupX += 9.4 * rentWidths[6] / totalWidth;
       const width = 9.4 * rentWidths.slice(start, end).reduce((sum, value) => sum + value, 0) / totalWidth;
       s.text(label, { x: groupX, y: y2 + 0.2, w: width, h: 0.24 }, { size: 6.5, align: "ctr", anchor: "ctr" });
       s.rect({ x: groupX + 0.025, y: y2 + 0.44, w: width - 0.05, h: 0.006 }, "737373");
       groupX += width;
     }
-    s.table(["Tenant", "Closing Rent", "$ / SF", "Market Rent", "$ / SF", "New Lease Rent", "$ / SF", "TI", "$ / SF", "LC", "$ / SF", "Total Cost", "$ / SF"],
-      m.rentRoll.rows.map((r) => {
-        const pair = (amount: number | null | undefined) => [usd(amount ?? null), amount != null && r.sf ? usd(amount / r.sf, 2) : "—"];
-        return [r.tenant, ...pair(r.sbrAnnual), ...pair(r.marketAnnual), ...pair(r.newLeaseAnnual),
+    s.table(["Tenant", "Suite / Bldg.", "$ Rent / Yr.", "$ PSF", "$ Rent / Yr.", "$ PSF", "Check", "$ Rent / Yr.", "$ PSF", "$ TI", "$ PSF", "$ LC", "$ PSF", "$ Total", "$ PSF"],
+      [...m.rentRoll.rows, ...(m.rentRoll.totals ? [m.rentRoll.totals] : [])].map((r) => {
+        const pair = (amount: number | null | undefined) => [n0(amount ?? null), amount != null && r.sf ? (amount / r.sf).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"];
+        return [r.tenant, r.suite ?? "", ...pair(r.sbrAnnual), ...pair(r.marketAnnual), r.rentCheck == null ? "" : r.rentCheck.toFixed(2), ...pair(r.newLeaseAnnual),
           ...pair(r.leasingCosts?.ti), ...pair(r.leasingCosts?.lc), ...pair(r.leasingCosts?.total)];
       }),
-      { x: 0.3, y: y2 + 0.46, w: 9.4, h: 0.8 }, { size: 6.5, widths: rentWidths, align: ["l", ...Array<"r">(12).fill("r")], rowHeight });
+      { x: 0.3, y: y2 + 0.46, w: 9.4, h: 0.8 }, { size: 6.5, widths: rentWidths, align: ["l", "l", ...Array<"r">(13).fill("r")], emphasis: m.rentRoll.totals ? [m.rentRoll.rows.length] : [], rowHeight });
     s.notes.push("Rent is annual. TI, leasing commissions and total leasing cost cover the hold period; each per-SF figure uses the tenant SF from the rent roll.");
     s.notes.push(source + ": Rent Roll and Market Leasing Summary. Rent PSF is per building SF; the model's MLA is quoted per month.");
   }
@@ -365,7 +410,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const s = slide("Cash Flow – Base Case");
     const dates = m.cashFlow.yearEnds?.some(Boolean) ? [["Period End", ...m.cashFlow.yearEnds.map(d => date(d))]] : [];
     const rows = [...dates, ...m.cashFlow.rows.map((r) => [r.label, ...r.values.map((v) => {
-      if (v === null) return r.section ? "" : "—";
+      if (v === null || (v === 0 && r.format !== "pct")) return r.section ? "" : "—";
       if (r.format === "psf") return `${usd(v)} PSF`;
       return r.format === "pct" ? pct(v, 2) : n0(v);
     })])];

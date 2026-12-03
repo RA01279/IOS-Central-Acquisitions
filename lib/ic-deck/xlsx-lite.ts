@@ -19,6 +19,7 @@ export interface Sheet {
   /** Cached value at an A1 address, or null. */
   get(address: string): CellValue;
   at(row: number, col: number): CellValue;
+  numberFormat?(row: number, col: number): string;
   /** Every non-empty cell, row-major. */
   cells(): Array<{ row: number; col: number; value: CellValue }>;
 }
@@ -80,6 +81,14 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
     path: targets.get(attr(m[1], "r:id") ?? "") ?? null,
   }));
   const cache = new Map<string, Sheet>();
+  const styles = read("xl/styles.xml") ?? "";
+  const formats = new Map<number, string>([[0, "General"], [1, "0"], [2, "0.00"], [3, "#,##0"], [4, "#,##0.00"], [9, "0%"], [10, "0.00%"], [14, "m/d/yy"], [37, "#,##0;(#,##0)"], [39, "#,##0.00;(#,##0.00)"]]);
+  for (const [, attrs] of styles.matchAll(/<numFmt\b([^>]*)\/?>/g)) {
+    const id = attr(attrs, "numFmtId"), code = attr(attrs, "formatCode");
+    if (id !== null && code !== null) formats.set(Number(id), decode(code));
+  }
+  const cellFormats = [...(styles.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? "").matchAll(/<xf\b([^>]*)/g)]
+    .map(([, attrs]) => formats.get(Number(attr(attrs, "numFmtId"))) ?? "General");
   const names = new Map<string, string>();
   for (const [, attrs, formula] of workbookXml.matchAll(/<definedName\b([^>]*)>([^<]+)<\/definedName>/g)) {
     const name = attr(attrs, "name");
@@ -90,6 +99,7 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
     const xml = entry.path ? read(entry.path) : null;
     if (!xml) throw new Error(`The "${entry.name}" sheet is missing from the workbook.`);
     const values = new Map<number, Map<number, CellValue>>();
+    const numberStyles = new Map<string, string>();
     const data = xml.slice(xml.indexOf("<sheetData"), xml.lastIndexOf("</sheetData>"));
     for (const m of data.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const ref = attr(m[1], "r");
@@ -110,6 +120,11 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
       const [row, col] = splitAddress(ref);
       if (!values.has(row)) values.set(row, new Map());
       values.get(row)!.set(col, value);
+      const style = attr(m[1], "s");
+      if (typeof value === "number" && style !== null) {
+        const format = cellFormats[Number(style)];
+        if (format && format !== "General") numberStyles.set(ref, format);
+      }
     }
     const at = (row: number, col: number) => values.get(row)?.get(col) ?? null;
     let ordered: Array<{ row: number; col: number; value: CellValue }> | null = null;
@@ -117,6 +132,7 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
       name: entry.name,
       hidden: entry.hidden,
       at,
+      numberFormat: (row, col) => numberStyles.get(numberToCol(col) + row) ?? "General",
       get: (address) => at(...splitAddress(address)),
       cells: () => (ordered ??= [...values.entries()].sort((a, b) => a[0] - b[0]).flatMap(([row, cols]) =>
         [...cols.entries()].sort((a, b) => a[0] - b[0]).map(([col, value]) => ({ row, col, value })))),
