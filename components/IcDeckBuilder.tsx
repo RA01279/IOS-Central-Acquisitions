@@ -9,7 +9,7 @@
 
 import { useEffect, useState } from "react";
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
-import { extractModel, type ModelSummary } from "@/lib/ic-deck/model";
+import { attachAlternateHold, extractModel, type ModelSummary } from "@/lib/ic-deck/model";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { validateReference } from "@/lib/ic-deck/reference";
 
@@ -105,6 +105,20 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
     }
   }
 
+  async function chooseAlternate(file: File | undefined) {
+    if (!file || !model) return;
+    setReading(true);
+    setError(null);
+    try {
+      const alternate = extractModel(openWorkbook(await file.arrayBuffer()), file.name);
+      setModel(attachAlternateHold(model, alternate));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not read the alternate workbook.");
+    } finally {
+      setReading(false);
+    }
+  }
+
   async function attachReference(file: File | undefined) {
     if (!file || !model) return;
     setUploading(true); setError(null);
@@ -141,7 +155,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
       const res = await fetch(`/api/deals/${dealId}/ic-deck`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: savedVersion == null ? model : null, referenceId: referenceId || null, delivery: "vault", narrativeRunId: completedRunId || (useDraft && run?.status === "completed" ? run.id : null) }),
+        body: JSON.stringify({ model: savedVersion == null || model.sensitivities.alternate ? model : null, referenceId: referenceId || null, delivery: "vault", narrativeRunId: completedRunId || (useDraft && run?.status === "completed" ? run.id : null) }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? `Deck build failed (${res.status}).`);
       const result = await res.json();
@@ -209,6 +223,13 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
             <strong>{model.property.address ?? "Unknown property"}</strong>
             {model.source.modelDate ? ` · model as of ${model.source.modelDate}` : ""}
           </p>
+          {(model.returns.holdYears === 3 || model.returns.holdYears === 5) && (
+            <label>
+              Recalculated {model.returns.holdYears === 5 ? 36 : 60}-month workbook (optional)
+              <input type="file" accept=".xlsx,.xlsm" disabled={reading || building || pendingBuild} onChange={event => void chooseAlternate(event.target.files?.[0])} />
+              {model.sensitivities.alternate && <span>{model.sensitivities.alternate.source}</span>}
+            </label>
+          )}
           <div className="panel-inset">
             <label>Saved source exhibits
               <select value={referenceId} disabled={building || uploading || pendingBuild} onChange={event => setReferenceId(event.target.value)}>

@@ -28,6 +28,7 @@ export interface Workbook {
   /** Last saved date from the file's document properties (YYYY-MM-DD), or null. */
   savedAt?: string | null;
   sheet(name: string): Sheet | null;
+  namedRange?(name: string): { sheet: Sheet; top: number; bottom: number; left: number; right: number } | null;
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -79,6 +80,11 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
     path: targets.get(attr(m[1], "r:id") ?? "") ?? null,
   }));
   const cache = new Map<string, Sheet>();
+  const names = new Map<string, string>();
+  for (const [, attrs, formula] of workbookXml.matchAll(/<definedName\b([^>]*)>([^<]+)<\/definedName>/g)) {
+    const name = attr(attrs, "name");
+    if (name && attr(attrs, "localSheetId") === null) names.set(decode(name).toLowerCase(), decode(formula));
+  }
 
   function parse(entry: (typeof entries)[number]): Sheet {
     const xml = entry.path ? read(entry.path) : null;
@@ -124,6 +130,15 @@ export function openWorkbook(data: ArrayBuffer | Uint8Array): Workbook {
   return {
     sheetNames: entries.map((e) => e.name),
     savedAt,
+    namedRange(name) {
+      const formula = names.get(name.toLowerCase()) ?? "";
+      const match = formula.match(/^(?:'((?:[^']|'')+)'|([^'!,\[\]]+))!\$([A-Z]+)\$(\d+):\$([A-Z]+)\$(\d+)$/i);
+      if (!match) return null;
+      const sheet = this.sheet(match[1]?.replace(/''/g, "'") ?? match[2]);
+      if (!sheet || sheet.hidden) return null;
+      const [, , , firstCol, firstRow, lastCol, lastRow] = match;
+      return { sheet, top: Number(firstRow), bottom: Number(lastRow), left: colToNumber(firstCol), right: colToNumber(lastCol) };
+    },
     sheet(name) {
       const entry = entries.find((e) => e.name.trim().toLowerCase() === name.trim().toLowerCase());
       if (!entry) return null;

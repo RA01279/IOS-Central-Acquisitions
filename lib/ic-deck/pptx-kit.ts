@@ -75,21 +75,21 @@ export class SlideBuilder {
    * `emphasis` are bold with a rule above; `header` rows are navy.
    */
   /** Returns the table's bottom edge so the next block can sit under it. */
-  table(columns: string[], rows: string[][], b: Box, o: { size?: number; widths?: number[]; align?: Array<"l" | "ctr" | "r">; emphasis?: number[]; highlight?: Array<[number, number]>; rowHeight?: number; headerSize?: number } = {}): number {
+  table(columns: string[], rows: string[][], b: Box, o: { size?: number; widths?: number[]; align?: Array<"l" | "ctr" | "r">; emphasis?: number[]; highlight?: Array<[number, number]>; rowHeight?: number; headerSize?: number; compact?: boolean; sections?: number[] } = {}): number {
     const size = o.size ?? 9;
     const widths = o.widths ?? columns.map(() => 1);
     const total = widths.reduce((a, c) => a + c, 0);
     const colW = widths.map((w) => emu((b.w * w) / total));
     const rowH = o.rowHeight ?? Math.min(0.32, b.h / (rows.length + 1));
     const cell = (text: string, ri: number, ci: number) => {
-      const header = ri < 0;
+      const header = ri < 0 || o.sections?.includes(ri);
       const emph = !header && o.emphasis?.includes(ri);
       const hl = !header && o.highlight?.some(([r, c]) => r === ri && c === ci);
       const fill = header ? NAVY : hl ? "D9E4F2" : ri % 2 ? BAND : "FFFFFF";
       const color = header ? "FFFFFF" : INK;
       const align = o.align?.[ci] ?? "l";
       const border = emph ? `<a:lnT w="9525"><a:solidFill><a:srgbClr val="${INK}"/></a:solidFill></a:lnT>` : "";
-      return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${align}"/><a:r><a:rPr lang="en-US" sz="${Math.round((header ? o.headerSize ?? size : size) * 100)}" b="${header || emph || hl ? 1 : 0}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${esc(text)}</a:t></a:r><a:endParaRPr lang="en-US" sz="${Math.round((header ? o.headerSize ?? size : size) * 100)}"/></a:p></a:txBody><a:tcPr marL="${emu(0.05)}" marR="${emu(0.05)}" marT="${emu(0.025)}" marB="${emu(0.025)}" anchor="ctr">${border}<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
+      return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${align}"/><a:r><a:rPr lang="en-US" sz="${Math.round((header ? o.headerSize ?? size : size) * 100)}" b="${header || emph || hl ? 1 : 0}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${esc(text)}</a:t></a:r><a:endParaRPr lang="en-US" sz="${Math.round((header ? o.headerSize ?? size : size) * 100)}"/></a:p></a:txBody><a:tcPr marL="${emu(0.05)}" marR="${emu(0.05)}" marT="${emu(o.compact ? 0 : 0.025)}" marB="${emu(o.compact ? 0 : 0.025)}" anchor="ctr">${border}<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
     };
     const tr = (cells: string[], ri: number) => `<a:tr h="${emu(rowH)}">${cells.map((c, ci) => cell(c, ri, ci)).join("")}</a:tr>`;
     const xml = `<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${colW.map((w) => `<a:gridCol w="${w}"/>`).join("")}</a:tblGrid>${tr(columns, -1)}${rows.map((r, i) => tr(r, i)).join("")}</a:tbl>`;

@@ -43,8 +43,9 @@ export interface RentRollRow {
   marketAnnual: number | null;
   marketPsfMonthly: number | null;
   newLeaseAnnual: number | null;
+  leasingCosts?: { ti: number | null; lc: number | null; total: number | null };
 }
-export interface CashFlowRow { label: string; values: Array<number | null>; emphasis?: boolean; format?: "pct" }
+export interface CashFlowRow { label: string; values: Array<number | null>; emphasis?: boolean; section?: boolean; format?: "pct" | "psf" }
 
 export interface ModelSummary {
   version: typeof MODEL_VERSION;
@@ -61,7 +62,7 @@ export interface ModelSummary {
   capitalization: Array<{ label: string } & Money>;
   totalCost: Money;
   yields: { goingIn: number | null; returnOnCostAtExit: number | null; exitCap: number | null };
-  returns: { holdYears: number | null; levered: Ret; unlevered: Ret; lp: Ret; profit: number | null };
+  returns: { holdYears: number | null; holdMonths?: number | null; levered: Ret; unlevered: Ret; lp: Ret; profit: number | null };
   dates: { acquisition: string | null; sale: string | null };
   debt: {
     loan: number | null; equity: number | null; ltpp: number | null; ltc: number | null;
@@ -69,10 +70,10 @@ export interface ModelSummary {
   };
   leasing: Array<{ label: string; value: string }>;
   rentRoll: { rows: RentRollRow[]; totalSf: number | null; waltYears: number | null };
-  cashFlow: { years: string[]; rows: CashFlowRow[] };
+  cashFlow: { years: string[]; yearEnds?: Array<string | null>; rows: CashFlowRow[] };
   /** Year 1 real estate taxes (positive), from Memo Pro Forma; absent in older summaries. */
   realEstateTaxes?: number | null;
-  sensitivities: { deal: Grid | null; lp: Grid | null };
+  sensitivities: { deal: Grid | null; lp: Grid | null; delayed?: { deal: Grid; lp: Grid }; alternate?: { months: number; source: string; deal: Grid; lp: Grid } };
   warnings: string[];
 }
 
@@ -195,6 +196,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
   const profitRow = head && pf ? find(pf, /^Profit$/i, { col: 2, after: head.row - 1, before: head.row + 8 }) : null;
   const returns = {
     holdYears: months ? Math.round((months / 12) * 10) / 10 : null,
+    holdMonths: months,
     lp: block(0),
     unlevered: block(1),
     levered: block(2),
@@ -259,7 +261,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
   const rentRoll = readRentRoll(rr!, warnings);
 
   // ---- Annual cash flow ---------------------------------------------------
-  const cashFlow = readCashFlow(mpf!, returns.holdYears, warnings);
+  const cashFlow = readCashFlow(mpf!, returns.holdYears, warnings, book.namedRange?.("snip_cashflow") ?? null);
   const realEstateTaxes = readYear1(mpf!, /^Real Estate Taxes\s*$/i);
 
   // ---- Sensitivities ------------------------------------------------------
@@ -288,6 +290,10 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
   };
   checkGrid(deal, returns.levered, "deal-level");
   checkGrid(lp, returns.lp, "LP");
+  const delayedDeal = readDelayedGrid(book, "Snip_DelayedDeal", returns.levered, yields.exitCap);
+  const delayedLp = readDelayedGrid(book, "Snip_DelayedLP", returns.lp, yields.exitCap);
+  const delayed = delayedDeal && delayedLp && delayedDeal.month === delayedLp.month
+    ? { deal: delayedDeal.grid, lp: delayedLp.grid } : undefined;
   // The fixed "Base Case" exit-cap block is the one Golden Spike's deck used.
   const baseBlock = find(pf, /^Deal Level Returns$/i, { col: 2 });
   if (baseBlock && pf && yields.exitCap !== null) {
@@ -307,7 +313,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
   }
 
   // ---- Light reconciliation ------------------------------------------------
-  const noi1 = cashFlow.rows.find((r) => r.label === "NOI")?.values[1] ?? null;
+  const noi1 = cashFlow.rows.find((r) => r.label === "NOI")?.values[cashFlow.years.indexOf("Year 1")] ?? null;
   if (noi1 && price && yields.goingIn && Math.abs(noi1 / price - yields.goingIn) > 0.002) {
     warnings.push(`Year 1 NOI / price is ${pct(noi1 / price, 2)}, but the going-in cap rate shows ${pct(yields.goingIn, 2)}.`);
   }
@@ -317,7 +323,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
     version: MODEL_VERSION,
     source: { fileName, modelDate: book.savedAt ?? null },
     property, capitalization, totalCost, yields, returns, dates, debt, leasing, rentRoll, cashFlow, realEstateTaxes,
-    sensitivities: { deal, lp },
+    sensitivities: { deal, lp, delayed },
     warnings,
   };
 }
@@ -336,6 +342,15 @@ function readRentRoll(rr: Sheet, warnings: string[]): ModelSummary["rentRoll"] {
     return null;
   };
   const sbr = group(/^Scheduled Base Rent at Closing$/i), market = group(/^Market Rent at Closing$/i), newLease = group(/^SBR at New Lease Start$/i);
+  const costs = group(/^Leasing Costs During Hold Period$/i);
+  const costColumn = (label: RegExp) => {
+    if (costs === null) return null;
+    for (let c = costs; c < costs + 6; c++) {
+      if (label.test(str(rr.at(header.row, c)) ?? "")) return c;
+    }
+    return null;
+  };
+  const ti = costColumn(/^\$\s*TI$/i), lc = costColumn(/^\$\s*LC$/i), total = costColumn(/^\$\s*Total$/i);
   const at = (r: number, c: number | null) => (c === null ? null : rr.at(r, c));
   const rows: RentRollRow[] = [];
   let totalRow: number | null = null;
@@ -360,6 +375,7 @@ function readRentRoll(rr: Sheet, warnings: string[]): ModelSummary["rentRoll"] {
       sbrAnnual: num(at(r, sbr)), sbrPsfMonthly: sbr === null ? null : num(at(r, sbr + 1)),
       marketAnnual: num(at(r, market)), marketPsfMonthly: market === null ? null : num(at(r, market + 1)),
       newLeaseAnnual: num(at(r, newLease)),
+      leasingCosts: { ti: num(at(r, ti)), lc: num(at(r, lc)), total: num(at(r, total)) },
     });
   }
   if (!rows.length) warnings.push("The rent roll has no tenant rows.");
@@ -406,7 +422,7 @@ function readYear1(mpf: Sheet, label: RegExp): number | null {
   return null;
 }
 
-function readCashFlow(mpf: Sheet, holdYears: number | null, warnings: string[]): ModelSummary["cashFlow"] {
+function readCashFlow(mpf: Sheet, holdYears: number | null, warnings: string[], range: ReturnType<NonNullable<Workbook["namedRange"]>>): ModelSummary["cashFlow"] {
   const yearRow = find(mpf, /^Year$/i, { col: 2 });
   if (!yearRow) { warnings.push("Couldn't find the Year header on Memo Pro Forma."); return { years: [], rows: [] }; }
   const hold = Math.ceil(holdYears ?? 10);
@@ -417,7 +433,23 @@ function readCashFlow(mpf: Sheet, holdYears: number | null, warnings: string[]):
     yearCols.push({ col: c, label: `Year ${y}` });
   }
   const rows: CashFlowRow[] = [];
-  for (const spec of CF_ROWS) {
+  const dateEnd = find(mpf, /^Date End$/i, { col: 2, after: yearRow.row, before: yearRow.row + 5 });
+  if (range?.sheet === mpf && range.top <= yearRow.row && range.left === 2 && range.bottom - range.top <= 100) {
+    const headings = /^(INCOME|OPERATING EXPENSES|DEBT SERVICE AND ADJUSTMENTS|LEASING AND CAPEX|ASSET SALE\s*\/\s*FINANCING|LEVERED CASH FLOW)$/i;
+    for (let row = (dateEnd?.row ?? yearRow.row) + 1; row <= range.bottom; row++) {
+      const label = str(mpf.at(row, 2));
+      if (!label) continue;
+      const values = yearCols.map(year => num(mpf.at(row, year.col)));
+      const saleHeader = /^ASSET SALE\s*\/\s*FINANCING$/i.test(label);
+      const empty = values.every(value => value === null);
+      const section = (empty || saleHeader) && headings.test(label);
+      if (section && rows.at(-1)?.section && norm(rows.at(-1)!.label) === norm(label)) continue;
+      if (!section && empty) continue;
+      rows.push({ label, values, section, emphasis: section || /^(total|net |NOI$|levered cash flow$|ending cash balance)/i.test(label),
+        format: saleHeader ? "psf" : /cap rate|NOI growth|cash.on.cash/i.test(label) ? "pct" : undefined });
+    }
+  }
+  if (!rows.length) for (const spec of CF_ROWS) {
     const section = spec.section ? find(mpf, spec.section, { col: 2 }) : null;
     if (spec.section && !section) continue;
     const exact = new RegExp(`^${spec.label.replace(/[.*+?^${}()|[\]\\&]/g, "\\$&")}\\s*$`, "i");
@@ -436,7 +468,7 @@ function readCashFlow(mpf: Sheet, holdYears: number | null, warnings: string[]):
   // Year 0 (closing) only matters when some row carries a closing value.
   const closingUsed = rows.some((r) => r.values[0] !== null && Math.abs(r.values[0]!) >= 0.5);
   if (!closingUsed) { yearCols.shift(); for (const r of rows) r.values.shift(); }
-  return { years: yearCols.map((y) => y.label), rows };
+  return { years: yearCols.map((y) => y.label), yearEnds: dateEnd ? yearCols.map(y => excelDate(mpf.at(dateEnd.row, y.col))) : undefined, rows };
 }
 
 function readGrid(pf: Sheet | null, title: RegExp, name: string): Grid | null {
@@ -456,6 +488,47 @@ function readGrid(pf: Sheet | null, title: RegExp, name: string): Grid | null {
     return rows.length ? { title: name, rowLabel: "Purchase price", colLabel: "Exit cap", cols, rows } : null;
   }
   return null;
+}
+
+function readDelayedGrid(book: Workbook, name: string, returns: Ret, exitCap: number | null) {
+  const range = book.namedRange?.(name);
+  if (!range || exitCap === null || !fmtRet(returns) || range.bottom - range.top > 20 || range.right - range.left > 9) return null;
+  const { sheet, top, bottom, left, right } = range;
+  const header = top + 2;
+  if (!cellShows(str(sheet.at(header, left)) ?? undefined, returns)) return null;
+  const cols = Array.from({ length: right - left }, (_, i) => num(sheet.at(header, left + i + 1)));
+  if (!cols.length || cols.some(cap => cap === null || cap <= 0 || cap >= 0.2)) return null;
+  const caps = cols as number[];
+  const baseColumn = caps.findIndex(cap => Math.abs(cap - exitCap) < 1e-6);
+  if (baseColumn < 0) return null;
+  const rows: Grid["rows"] = [];
+  for (let row = header + 1; row <= bottom; row++) {
+    const month = num(sheet.at(row, left));
+    const cells = caps.map((_, i) => str(sheet.at(row, left + i + 1)) ?? "");
+    if (month === null || !Number.isInteger(month) || month <= 0 || cells.some(cell => !/^\s*-?\d+(?:\.\d+)?%\s*\/\s*-?\d+(?:\.\d+)?x\s*$/i.test(cell))) return null;
+    rows.push({ key: month, cells });
+  }
+  const base = rows.find(row => cellShows(row.cells[baseColumn], returns));
+  if (!base) return null;
+  return { month: base.key, grid: { title: name, rowLabel: "Months after closing", colLabel: "Exit cap", cols: caps, rows } };
+}
+
+export function attachAlternateHold(base: ModelSummary, alternate: ModelSummary): ModelSummary {
+  const baseMonths = base.returns.holdMonths ?? (base.returns.holdYears ?? 0) * 12;
+  const months = alternate.returns.holdMonths ?? (alternate.returns.holdYears ?? 0) * 12;
+  if (!((baseMonths === 36 && months === 60) || (baseMonths === 60 && months === 36))) {
+    throw new Error("Use a recalculated 36-month workbook with a 60-month base, or a 60-month workbook with a 36-month base.");
+  }
+  const priceOf = (model: ModelSummary) => model.capitalization.find(item => /price/i.test(item.label))?.amount;
+  if (!base.property.address || !alternate.property.address || norm(base.property.address) !== norm(alternate.property.address) ||
+      priceOf(base) == null || priceOf(base) !== priceOf(alternate) || base.dates.acquisition !== alternate.dates.acquisition) {
+    throw new Error("The alternate workbook must have the same property, acquisition date, and purchase price as the base model.");
+  }
+  const { deal, lp } = alternate.sensitivities;
+  if (!deal || !lp || alternate.warnings.some(w => /sensitivity|data tables/i.test(w))) {
+    throw new Error("Recalculate and save the alternate workbook with current Deal and LP sensitivity tables.");
+  }
+  return { ...base, sensitivities: { ...base.sensitivities, alternate: { months, source: alternate.source.fileName, deal, lp } } };
 }
 
 // ---- Server-side guard ------------------------------------------------------
@@ -483,5 +556,25 @@ export function validateModelSummary(value: unknown): ModelSummary {
   }
   for (const key of ["capitalization", "leasing", "warnings"] as const) if (!Array.isArray(m[key])) fail(`missing ${key}`);
   if (!Array.isArray(m.rentRoll.rows) || !Array.isArray(m.cashFlow.rows) || !Array.isArray(m.cashFlow.years)) fail("bad tables");
+  if (m.cashFlow.yearEnds != null && (!Array.isArray(m.cashFlow.yearEnds) || m.cashFlow.yearEnds.length !== m.cashFlow.years.length ||
+    m.cashFlow.yearEnds.some(value => value !== null && typeof value !== "string"))) fail("bad cash flow dates");
+  const checkScenarioGrid = (grid: Grid | undefined) => {
+    if (!grid || !Array.isArray(grid.cols) || !grid.cols.length || grid.cols.length > 9 ||
+        grid.cols.some(cap => typeof cap !== "number" || cap <= 0 || cap >= 0.2) ||
+        !Array.isArray(grid.rows) || !grid.rows.length || grid.rows.length > 19 ||
+        grid.rows.some(row => !row || typeof row.key !== "number" || !Array.isArray(row.cells) ||
+          row.cells.length !== grid.cols.length || row.cells.some(cell => typeof cell !== "string"))) fail("bad sensitivity grid");
+  };
+  if (m.sensitivities.alternate != null) {
+    const alternate = m.sensitivities.alternate;
+    const baseMonths = m.returns.holdMonths ?? (m.returns.holdYears ?? 0) * 12;
+    if (!([36, 60].includes(baseMonths) && alternate.months === 96 - baseMonths) || typeof alternate.source !== "string") fail("bad alternate hold");
+    checkScenarioGrid(alternate.deal);
+    checkScenarioGrid(alternate.lp);
+  }
+  if (m.sensitivities.delayed != null) {
+    checkScenarioGrid(m.sensitivities.delayed.deal);
+    checkScenarioGrid(m.sensitivities.delayed.lp);
+  }
   return m;
 }
