@@ -13,6 +13,7 @@ import { attachAlternateHold, extractModel, type ModelSummary } from "@/lib/ic-d
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { validateReference } from "@/lib/ic-deck/reference";
 import IcDeckExhibits from "@/components/IcDeckExhibits";
+import { evaluateCenterbridge, parseCenterbridgeInputs, resolveCenterbridgeInputs, EMPTY_CENTERBRIDGE, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 
 const pct = (v: number | null, d = 2) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 const usd = (v: number | null) => (v == null ? "—" : `$${Math.round(v).toLocaleString("en-US")}`);
@@ -33,6 +34,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
   const [pendingBuild, setPendingBuild] = useState(false);
   const [progress, setProgress] = useState("");
   const [auto, setAuto] = useState<any>(null);
+  const [centerbridge, setCenterbridge] = useState<CenterbridgeInputs | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -42,6 +44,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
       if (!active) return;
       setReferences(body.references ?? []);
       setAuto(body.auto ?? null);
+      setCenterbridge(body.centerbridge ?? null);
       setReferenceId(body.references?.find((ref: { file_name: string }) => ref.file_name.startsWith("IC Source - "))?.id ?? "");
       if (!response.ok) throw new Error(body.error);
       if (body.saved) { setModel(body.saved.model); setSavedVersion(body.saved.version); }
@@ -166,7 +169,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
     if (!model) return;
     setBuilding(true);
     setError(null);
-    setProgress("Assembling 24 slides: model tables, maps, comps, portfolio and source exhibits…");
+    setProgress("Assembling 25 slides: model tables, maps, comps, portfolio, source exhibits and the Centerbridge test…");
     try {
       const res = await fetch(`/api/deals/${dealId}/ic-deck`, {
         method: "POST",
@@ -206,7 +209,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
     <section className="panel" aria-labelledby="ic-deck-builder-heading">
       <h2 id="ic-deck-builder-heading">Executive Summary — Build The Full Deck</h2>
       <p className="hint">
-        Build the 24-slide Aldine-format executive summary from the saved underwriting model and live deal records.
+        Build the 24-slide Aldine-format executive summary, plus the Centerbridge returns test, from the saved underwriting model and live deal records.
         Returns, rent roll, cash flow and sensitivities come from Excel; comps, maps, portfolio and terms come from Hopper.
         Attach this property’s existing executive summary once to retain its photos, tenant overview, market canvas and diligence budget.
       </p>
@@ -293,6 +296,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
               </button>
             )}
           </div>
+          <CenterbridgeForm dealId={dealId} model={model} saved={centerbridge} onSaved={setCenterbridge} disabled={building || pendingBuild} />
           <button type="button" onClick={automate} disabled={building || uploading || pendingBuild}>
             {building ? "Building executive summary…" : pendingBuild ? "Researching executive summary…" : "Build executive summary (.pptx)"}
           </button>
@@ -300,5 +304,78 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
         </div>
       )}
     </section>
+  );
+}
+
+// Centerbridge returns test inputs (the deck's last slide). Rates are typed as
+// percents and saved as decimals. Blank unlevered IRR and WALT use the model.
+type CbForm = Record<Exclude<keyof CenterbridgeInputs, "marketType" | "dealType">, string> & { marketType: string; dealType: string };
+const RATE_FIELDS = [
+  ["untrendedYoc", "Untrended yield on cost (%)"],
+  ["stabilizedYoc", "Stabilized yield on cost (%)"],
+  ["unleveredIrr", "Unlevered IRR (%)"],
+  ["marketProFormaYield", "Market-wide stabilized yield, pro forma for this deal (%)"],
+] as const;
+const toForm = (v: CenterbridgeInputs | null): CbForm => {
+  const x = v ?? EMPTY_CENTERBRIDGE;
+  const p = (n: number | null) => (n == null ? "" : String(Math.round(n * 1e6) / 1e4));
+  return { marketType: x.marketType ?? "", dealType: x.dealType ?? "", untrendedYoc: p(x.untrendedYoc), stabilizedYoc: p(x.stabilizedYoc),
+    unleveredIrr: p(x.unleveredIrr), marketProFormaYield: p(x.marketProFormaYield), waltMonths: x.waltMonths == null ? "" : String(x.waltMonths) };
+};
+const fromForm = (f: CbForm): CenterbridgeInputs => {
+  const rate = (s: string) => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s) / 100);
+  return parseCenterbridgeInputs({ ...f, untrendedYoc: rate(f.untrendedYoc), stabilizedYoc: rate(f.stabilizedYoc), unleveredIrr: rate(f.unleveredIrr), marketProFormaYield: rate(f.marketProFormaYield) });
+};
+
+function CenterbridgeForm({ dealId, model, saved, onSaved, disabled }: { dealId: string; model: ModelSummary; saved: CenterbridgeInputs | null; onSaved: (v: CenterbridgeInputs) => void; disabled: boolean }) {
+  const [form, setForm] = useState<CbForm>(() => toForm(saved));
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  useEffect(() => { setForm(toForm(saved)); }, [saved]);
+  const set = (k: keyof CbForm) => (e: { target: { value: string } }) => { setForm(f => ({ ...f, [k]: e.target.value })); setMessage(null); };
+  const preview = evaluateCenterbridge(resolveCenterbridgeInputs(fromForm(form), model));
+  const dirty = JSON.stringify(fromForm(form)) !== JSON.stringify(saved ?? EMPTY_CENTERBRIDGE);
+  const modelIrr = model.returns.unlevered.irr, modelWalt = model.rentRoll.waltYears;
+
+  async function save() {
+    setSaving(true); setMessage(null);
+    try {
+      const r = await fetch(`/api/deals/${dealId}/ic-deck`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ centerbridge: fromForm(form) }) });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error ?? "Could not save.");
+      onSaved(body.centerbridge); setMessage("Saved. The next build uses these inputs.");
+    } catch (error) { setMessage((error as Error).message); } finally { setSaving(false); }
+  }
+
+  return (
+    <div className="panel-inset">
+      <strong>Centerbridge returns test (last slide)</strong>
+      <p className="hint">Blank unlevered IRR and WALT use the model; anything you enter here overrides it.</p>
+      <label>Market type
+        <select value={form.marketType} disabled={disabled} onChange={set("marketType")}>
+          <option value="">—</option><option value="existing">Existing</option><option value="growth">Growth</option>
+        </select>
+      </label>
+      <label>Deal type
+        <select value={form.dealType} disabled={disabled} onChange={set("dealType")}>
+          <option value="">—</option><option value="single-user">Single-user (100% leased)</option><option value="lease-up">Lease-up</option>
+        </select>
+      </label>
+      {RATE_FIELDS.map(([k, label]) => (
+        <label key={k}>{label}
+          <input type="number" step="0.01" inputMode="decimal" value={form[k]} disabled={disabled} onChange={set(k)}
+            placeholder={k === "unleveredIrr" && modelIrr != null ? `From model: ${(modelIrr * 100).toFixed(2)}` : ""} />
+        </label>
+      ))}
+      {form.dealType !== "lease-up" && (
+        <label>WALT at closing (months)
+          <input type="number" step="1" inputMode="decimal" value={form.waltMonths} disabled={disabled} onChange={set("waltMonths")}
+            placeholder={modelWalt != null ? `From model: ${Math.round(modelWalt * 12 * 10) / 10}` : ""} />
+        </label>
+      )}
+      <p role="status" className="hint"><strong>{preview.banner.text}.</strong> {preview.takeaway}</p>
+      <button type="button" className="secondary" onClick={save} disabled={disabled || saving || !dirty}>{saving ? "Saving…" : "Save Centerbridge inputs"}</button>
+      {message && <p role="status" className="hint">{message}</p>}
+    </div>
   );
 }

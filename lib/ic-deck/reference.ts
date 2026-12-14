@@ -40,6 +40,8 @@ export function validateReference(bytes: Uint8Array, address: string): PizZip {
   const key = normalize(address);
   if (key.length < 8 || !normalize(referenceText(zip, 1)).includes(key)) throw new Error("The source deck cover does not match this property's address. Choose the executive summary for this deal.");
   const count = Object.keys(zip.files).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
-  if (count !== 24 || !/tenant overview/i.test(referenceText(zip, 7)) || !/diligence budget/i.test(referenceText(zip, 24))) throw new Error("Use the 24-slide Aldine executive-summary format for source exhibits.");
+  // A deck Hopper built since the Centerbridge slide was added has it as slide 25; slides 1-24 are the same.
+  const hopperBuilt = count === 25 && /centerbridge returns test/i.test(referenceText(zip, 25));
+  if ((count !== 24 && !hopperBuilt) || !/tenant overview/i.test(referenceText(zip, 7)) || !/diligence budget/i.test(referenceText(zip, 24))) throw new Error("Use the 24-slide Aldine executive-summary format for source exhibits.");
   return zip;
 }

@@ -13,6 +13,7 @@ import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/i
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
 import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
+import { parseCenterbridgeInputs, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 import type { Picture } from "@/lib/ic-deck/pptx-kit";
 import { parseNarrative } from "@/lib/agents/ic-narrative";
 import { UUID } from "@/lib/agents/catalog";
@@ -259,6 +260,10 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   let taxes: TaxSummary | null = null;
   try { taxes = taxSummary((await loadTaxWorkspace(db, input.dealId)).state); } catch { taxes = null; }
 
+  // Centerbridge returns test inputs. Read on their own so a database without
+  // the column yet still builds the deck (the slide then shows Needs Input).
+  const centerbridge = await loadCenterbridgeInputs(input.dealId);
+
   const buffer = renderIcDeck({
     model,
     deal: {
@@ -269,7 +274,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       lastOffer: offers[0] ? { price: Number(offers[0].price), date: String(offers[0].offered_at).slice(0, 10) } : null,
       ddEndOn: deal.dd_end_on ?? null, closingOn: deal.closing_on ?? null, loi,
     },
-    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes,
+    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes, centerbridge,
     site: {
       parcel: parcel ? { acres: parcel.acres, parcelCount: parcel.parcelCount, dealAcres: parcel.dealAcres, matchesDeal: parcel.matchesDeal, owner: parcel.owner, source: parcel.source } : null,
       canvas: canvas && canvasView ? { ...canvas, view: canvasView, legends: { occupancy: OCCUPANCY_COLORS, tenantUse: tenantColors(canvas.tenantUse.map((r) => r.label)), owner: OWNER_COLORS } } : null,
@@ -279,6 +284,24 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   const name = `${(prop?.address ?? "Deal").replace(/[^\w .-]+/g, "").trim()} - IC Exec Summary (draft).pptx`;
   const photoCount = [photos.cover, photos.coverLeft, photos.coverRight, photos.tenantLogo].filter(Boolean).length + photos.site.length + photos.tenant.length;
   return { buffer: Buffer.from(buffer), name, warnings: model.warnings, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
+}
+
+/** The deal's saved Centerbridge returns test inputs; null if none or not readable. */
+export async function loadCenterbridgeInputs(dealId: string): Promise<CenterbridgeInputs | null> {
+  try {
+    const { data, error } = await getServiceClient().from("deals").select("centerbridge_inputs").eq("id", dealId).maybeSingle();
+    if (error || !data?.centerbridge_inputs) return null;
+    return parseCenterbridgeInputs(data.centerbridge_inputs);
+  } catch { return null; }
+}
+
+/** Save the deal's Centerbridge returns test inputs (validated). */
+export async function saveCenterbridgeInputs(dealId: string, value: unknown): Promise<CenterbridgeInputs> {
+  const inputs = parseCenterbridgeInputs(value);
+  const { data, error } = await getServiceClient().from("deals").update({ centerbridge_inputs: inputs }).eq("id", dealId).select("id").maybeSingle();
+  if (error) throw new BuildError(500, /centerbridge_inputs/.test(error.message) ? "Centerbridge inputs can't be saved until the database migration is applied." : error.message);
+  if (!data) throw new BuildError(404, "Deal not found");
+  return inputs;
 }
 
 /** Store a built deck in the deal's Documents. */

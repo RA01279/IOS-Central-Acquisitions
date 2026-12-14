@@ -158,7 +158,7 @@ const deckInput = {
 const out = deck.renderIcDeck(deckInput);
 const zip = new PizZip(out);
 const slides = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
-assert.equal(slides.length, 24);
+assert.equal(slides.length, 25);
 const all = slides.map((n) => zip.file(n).asText()).join("");
 for (const n of Object.keys(zip.files).filter((f) => /\.(xml|rels)$/.test(f))) {
   const text = zip.file(n).asText();
@@ -171,7 +171,7 @@ assert(all.includes("Confirm which price IC is approving"), "model vs Hopper pri
 assert(zip.file("ppt/notesSlides/notesSlide2.xml").asText().includes("MODEL CHECKS"), "model checks travel in the notes");
 assert(all.includes("Exhibit needed"), "missing maps become marked placeholders");
 assert.equal(zip.file("ppt/slideLayouts/slideLayout2.xml").asText().includes("100 Example Yard Rd"), true, "footer carries the subject");
-console.log("PASS: model extraction, model checks, hidden sheets ignored, 24-slide render with editable financial tables.");
+console.log("PASS: model extraction, model checks, hidden sheets ignored, 25-slide render (24 Aldine + Centerbridge) with editable financial tables.");
 
 // ---- photos (deal folder / deck panel) --------------------------------------------
 {
@@ -238,14 +238,14 @@ const retained = new PizZip(deck.renderIcDeck({ ...deckInput, reference: { bytes
 assert.equal(retained.file("ppt/slides/slide6.xml").asText(), oldDeck.file("ppt/slides/slide6.xml").asText(), "source exhibit is preserved byte-for-byte");
 assert(!retained.file("ppt/slides/slide8.xml").asText().includes("OLD_MODEL_DO_NOT_REUSE"), "old model slides never survive a refresh");
 assert(retained.file("ppt/notesSlides/notesSlide6.xml").asText().includes("Same deal - Exec Summary.pptx"), "source snapshot is attributed");
-assert.equal([...retained.file("ppt/presentation.xml").asText().matchAll(/<p:sldId\s/g)].length, 24, "all 24 slides are registered");
+assert.equal([...retained.file("ppt/presentation.xml").asText().matchAll(/<p:sldId\s/g)].length, 25, "all 25 slides are registered");
 const rels = retained.file("ppt/_rels/presentation.xml.rels").asText();
-assert(rels.includes('Target="slides/slide24.xml"'), "last slide is linked");
+assert(rels.includes('Target="slides/slide25.xml"'), "last slide is linked");
 if (process.env.IC_TEST_OUTPUT) {
   const { writeFileSync } = await import("node:fs");
   writeFileSync(process.env.IC_TEST_OUTPUT, retained.generate({ type: "nodebuffer" }));
 }
-console.log("PASS: same-property source exhibits preserved, stale financial slides replaced, 24-slide relationship manifest complete.");
+console.log("PASS: same-property source exhibits preserved, stale financial slides replaced, 25-slide relationship manifest complete.");
 
 // ---- route -------------------------------------------------------------------
 {
@@ -274,7 +274,7 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
     "next/server": { NextResponse }, "@/lib/auth": { getCurrentUser: async () => user },
     "@/lib/supabase": { getServiceClient: () => ({ from: query, storage: { from: () => ({ upload: async (_path, bytes) => { assert(bytes.length > 0); return { error: null }; }, createSignedUrl: async () => ({ data: { signedUrl: "https://storage.example.test/summary.pptx" }, error: null }) }) } }) }, "@/lib/deals": { STAGE_LABELS: { offered: "Offered" } }, "@/lib/comps/evidence": evidenceFor(query),
     "@/lib/comps/mapData": load("lib/comps/mapData.ts"), "@/lib/comps/match": load("lib/comps/match.ts"),
-    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/ic-deck/xlsx-lite": xlsx, "@/lib/ic-deck/exhibits": load("lib/ic-deck/exhibits.ts"),
+    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/ic-deck/centerbridge": load("lib/ic-deck/centerbridge.ts"), "@/lib/ic-deck/xlsx-lite": xlsx, "@/lib/ic-deck/exhibits": load("lib/ic-deck/exhibits.ts"),
     "@/lib/investment-review": load("lib/investment-review.ts"),
     "@/lib/comps/reviewed-evidence": load("lib/comps/reviewed-evidence.ts"),
     "@/lib/ic-deck/saved-model": { loadSavedDeckModel: async () => ({ model: m, version: 3 }) },
@@ -303,7 +303,7 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
     assert.equal(download.status, 200);
     assert.equal(download.body.url, "https://storage.example.test/summary.pptx", "large decks download directly from storage");
     assert.equal(persisted[0].deal_id, "d1", "generated artifact belongs to the selected deal");
-    assert.equal(download.body.slides, 24);
+    assert.equal(download.body.slides, 25);
     const prepared = await route.GET({}, { params: Promise.resolve({ id: "00000000-0000-4000-8000-000000000001" }) });
     assert.equal(prepared.status, 200);
     assert.equal(prepared.body.saved.version, 3, "page automatically loads the saved model version");
@@ -356,7 +356,7 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
   const route2 = load("app/api/deals/[id]/ic-deck/route.ts?narrative", {
     "next/server": { NextResponse: NR }, "@/lib/auth": { getCurrentUser: async () => who }, "@/lib/supabase": { getServiceClient: () => ({ from: q }) },
     "@/lib/deals": { STAGE_LABELS: {} }, "@/lib/comps/evidence": evidenceFor(q), "@/lib/comps/mapData": load("lib/comps/mapData.ts"), "@/lib/comps/match": load("lib/comps/match.ts"),
-    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/ic-deck/xlsx-lite": xlsx, "@/lib/ic-deck/exhibits": load("lib/ic-deck/exhibits.ts"), "@/lib/agents/ic-narrative": nar, "@/lib/agents/catalog": { UUID: /^[0-9a-f-]{36}$/i },
+    "@/lib/ic-deck/model": model, "@/lib/ic-deck/deck": deck, "@/lib/ic-deck/centerbridge": load("lib/ic-deck/centerbridge.ts"), "@/lib/ic-deck/xlsx-lite": xlsx, "@/lib/ic-deck/exhibits": load("lib/ic-deck/exhibits.ts"), "@/lib/agents/ic-narrative": nar, "@/lib/agents/catalog": { UUID: /^[0-9a-f-]{36}$/i },
     "@/lib/investment-review": load("lib/investment-review.ts"),
     "@/lib/comps/reviewed-evidence": load("lib/comps/reviewed-evidence.ts"),
     "@/lib/ic-deck/saved-model": { loadSavedDeckModel: async () => null },

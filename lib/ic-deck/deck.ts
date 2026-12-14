@@ -1,6 +1,6 @@
 // lib/ic-deck/deck.ts
 //
-// The IC executive summary, in the Aldine reference order (24 slides). Every
+// The IC executive summary, in the Aldine reference order (24 slides), plus the Centerbridge returns test last. Every
 // figure comes from one of three places, and each slide's notes say which:
 //   - the acquisition model (ModelSummary, read from the workbook's cached values)
 //   - Hopper records (deal, LOI terms, comps, owned assets)
@@ -16,9 +16,10 @@ import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
 import type { TaxSummary } from "../property-taxes/summary";
-import { MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
+import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
 import { REFERENCE_EXHIBIT_SLIDES, validateReference, referenceBudget } from "./reference";
 import type { DeckPhotos, DeckSnips } from "./exhibits";
+import { evaluateCenterbridge, resolveCenterbridgeInputs, bps as fmtBps, TARGETS as CB_TARGETS, type CenterbridgeInputs, type Status as CbStatus } from "./centerbridge";
 
 export interface DeckComp {
   n: number;
@@ -79,6 +80,8 @@ export interface IcDeckInput {
   photos?: DeckPhotos;
   /** Excel pictures of the model's snip_ ranges for this UW version (slides 2, 8, 10, 11). */
   snips?: DeckSnips;
+  /** Centerbridge returns test inputs saved on the deal; blank IRR and WALT come from the model. */
+  centerbridge?: CenterbridgeInputs | null;
   maps: Partial<Record<"coverPhoto" | "coverAerial" | "location" | "aerial" | "aerialClose" | "leaseComps" | "saleComps" | "portfolio" | "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", Picture>>;
   preparedOn: Date;
   reference?: { bytes: Uint8Array; name: string };
@@ -162,6 +165,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   const source = `Model: ${m.source.fileName}${m.source.modelDate ? ` (as of ${date(m.source.modelDate)})` : ""}`;
   const footer = `DRAFT for IC review · Built ${date(input.preparedOn.toISOString())}${m.source.modelDate ? ` · Model as of ${date(m.source.modelDate)}` : ""} · Sources in slide notes`;
   const slides: SlideBuilder[] = [];
+  /** Built here, never replaced by a source-deck exhibit. */
+  const generatedOnly = new Set<SlideBuilder>();
   // Agent drafts: bullets on the slide, every source and unconfirmed lead in the notes.
   const narrative = input.narrative;
   const drafted = (key: NarrativeKey) => (narrative?.sections[key].bullets.length ? narrative.sections[key] : null);
@@ -801,6 +806,102 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.text([OPEN("enter quotes and the partner split; Hopper does not hold diligence budgets")], { x: 1.5, y: 5.2, w: 7, h: 0.4 }, { size: 9 });
   }
 
+  // Last. Centerbridge returns test ----------------------------------------
+  // Added after every other slide so no existing slide moves. Inputs are the
+  // deal's saved Centerbridge fields; blank unlevered IRR and WALT come from
+  // the model and are labeled "from model".
+  {
+    const s = slide("Centerbridge Returns Test");
+    generatedOnly.add(s);
+    const cb = evaluateCenterbridge(resolveCenterbridgeInputs(input.centerbridge, m));
+    const i = cb.inputs;
+    const TONE: Record<CbStatus | "pass" | "fail" | "needs-input", { ink: string; soft: string; word: string }> = {
+      "pass": { ink: "1E7B4A", soft: "E6F2EB", word: "PASS" },
+      "fail": { ink: "B42318", soft: "FBE8E6", word: "FAIL" },
+      "needs-input": { ink: "B4541A", soft: "FCF0E3", word: "NEEDS INPUT" },
+      "not-eligible": { ink: "B4541A", soft: "FCF0E3", word: "NOT ELIGIBLE" },
+    };
+    const LINE = "C9D1DB";
+    const [untrended, stabilized, irr, market] = cb.tests;
+
+    // Banner and takeaway.
+    const tone = TONE[cb.banner.tone];
+    s.rect({ x: 0.33, y: 1.42, w: 9.4, h: 0.44 }, tone.soft);
+    s.rect({ x: 0.33, y: 1.42, w: 0.07, h: 0.44 }, tone.ink);
+    s.text(cb.banner.text, { x: 0.47, y: 1.42, w: 6.2, h: 0.44 }, { size: cb.banner.text.length > 70 ? 11 : 13, bold: true, color: tone.ink, anchor: "ctr" });
+    const profile = [
+      i.marketType ? `${i.marketType === "growth" ? "Growth" : "Existing"} market` : "Market type: —",
+      i.dealType ? (i.dealType === "lease-up" ? "Lease-up" : "Single-user") : "Deal type: —",
+      ...(i.dealType !== "lease-up" && i.waltMonths != null ? [`WALT ${Number.isInteger(i.waltMonths) ? i.waltMonths : i.waltMonths.toFixed(1)} mo${i.sources.waltMonths?.from === "model" ? " (model)" : ""}`] : []),
+    ].join("  ·  ");
+    s.text(profile, { x: 6.7, y: 1.42, w: 2.98, h: 0.44 }, { size: 9, color: MUTED, align: "r", anchor: "ctr" });
+    if (cb.takeaway) s.text([{ runs: [{ text: cb.takeaway, italic: true }] }], { x: 0.33, y: 1.9, w: 9.4, h: 0.36 }, { size: 10, color: NAVY, anchor: "ctr" });
+
+    // KPI cards.
+    const cards: Array<{ label: string; t: typeof untrended; value: number | null; fromModel: boolean }> = [
+      { label: "UNTRENDED YIELD ON COST¹", t: untrended, value: i.untrendedYoc, fromModel: false },
+      { label: "STABILIZED YIELD ON COST¹", t: stabilized, value: i.stabilizedYoc, fromModel: false },
+      { label: "UNLEVERED IRR", t: irr, value: i.unleveredIrr, fromModel: i.sources.unleveredIrr?.from === "model" },
+      { label: "MARKET PRO FORMA YIELD¹", t: market, value: i.marketProFormaYield, fromModel: false },
+    ];
+    const cardW = 2.2, gap = (9.4 - cardW * 4) / 3, cardY = 2.34, cardH = 1.36;
+    cards.forEach((c, n) => {
+      const x = 0.33 + n * (cardW + gap), t = TONE[c.t.status];
+      s.rect({ x, y: cardY, w: cardW, h: cardH }, "FFFFFF", LINE);
+      s.rect({ x, y: cardY, w: cardW, h: 0.06 }, t.ink);
+      s.text(c.label, { x: x + 0.08, y: cardY + 0.1, w: cardW - 0.16, h: 0.24 }, { size: 8, bold: true, color: MUTED });
+      s.text(pct(c.value), { x: x + 0.08, y: cardY + 0.34, w: cardW - 0.16, h: 0.46 }, { size: 24, bold: true, color: NAVY, anchor: "ctr" });
+      s.text(`Target ${c.t.target != null ? `≥ ${pct(c.t.target)}` : c.t.targetText || "—"}${c.t.varianceBps != null ? `   ${fmtBps(c.t.varianceBps)}` : ""}`,
+        { x: x + 0.08, y: cardY + 0.8, w: cardW - 0.16, h: 0.22 }, { size: 9, color: MUTED });
+      s.rect({ x: x + 0.12, y: cardY + 1.06, w: 1.05, h: 0.22 }, t.soft);
+      s.text(t.word, { x: x + 0.12, y: cardY + 1.06, w: 1.05, h: 0.22 }, { size: 8, bold: true, color: t.ink, align: "ctr", anchor: "ctr", compact: true });
+      if (c.fromModel) s.text([{ runs: [{ text: "from model", italic: true }] }], { x: x + 1.2, y: cardY + 1.06, w: cardW - 1.28, h: 0.22 }, { size: 8, color: MUTED, align: "r", anchor: "ctr", compact: true });
+    });
+
+    // Flag grid: one row per test.
+    const cols = [
+      { h: "Test", x: 0.33, w: 2.05, a: "l" as const },
+      { h: "Criterion", x: 2.38, w: 3.1, a: "l" as const },
+      { h: "Target", x: 5.48, w: 0.95, a: "r" as const },
+      { h: "Deal", x: 6.43, w: 0.95, a: "r" as const },
+      { h: "Variance", x: 7.38, w: 0.95, a: "r" as const },
+      { h: "Status", x: 8.33, w: 1.4, a: "ctr" as const },
+    ];
+    const gridY = 3.86, headH = 0.28, rowH = 0.56;
+    s.rect({ x: 0.33, y: gridY, w: 9.4, h: headH }, NAVY);
+    for (const c of cols) s.text(c.h, { x: c.x, y: gridY, w: c.w, h: headH }, { size: 9, bold: true, color: "FFFFFF", align: c.a, anchor: "ctr" });
+    const dealValue = [i.untrendedYoc, i.stabilizedYoc, i.unleveredIrr, i.marketProFormaYield];
+    cb.tests.forEach((t, r) => {
+      const y = gridY + headH + r * rowH, tn = TONE[t.status];
+      s.rect({ x: 0.33, y, w: 9.4, h: rowH }, r % 2 ? "F1F3F6" : "FFFFFF");
+      s.rect({ x: 0.33, y: y + rowH - 0.01, w: 9.4, h: 0.01 }, LINE);
+      s.text(t.label + (t.key === "irr" ? "" : "¹"), { x: cols[0].x, y, w: cols[0].w, h: rowH }, { size: 10, bold: true, color: INK, anchor: "ctr" });
+      s.text([{ runs: [{ text: t.criterion, size: 8, color: INK }] }, ...(t.note ? [{ runs: [{ text: t.note, size: 7.5, italic: true, color: tn.ink }] }] : [])],
+        { x: cols[1].x, y, w: cols[1].w, h: rowH }, { size: 8, anchor: "ctr", compact: true });
+      s.text(t.target != null ? `≥ ${pct(t.target)}` : t.targetText || "—", { x: cols[2].x, y, w: cols[2].w, h: rowH }, { size: 9.5, color: INK, align: "r", anchor: "ctr" });
+      const fromModel = t.fromModel && t.key === "irr";
+      s.text([{ runs: [{ text: pct(dealValue[r]), bold: true }], align: "r" }, ...(fromModel ? [{ runs: [{ text: "from model", italic: true, size: 7, color: MUTED }], align: "r" as const }] : [])],
+        { x: cols[3].x, y, w: cols[3].w, h: rowH }, { size: 9.5, color: INK, anchor: "ctr", compact: true });
+      s.text(t.varianceBps != null ? fmtBps(t.varianceBps) : "—", { x: cols[4].x, y, w: cols[4].w, h: rowH },
+        { size: 9.5, color: t.varianceBps == null ? MUTED : t.varianceBps >= 0 ? TONE.pass.ink : TONE.fail.ink, align: "r", anchor: "ctr" });
+      s.rect({ x: cols[5].x + 0.12, y: y + 0.15, w: cols[5].w - 0.24, h: rowH - 0.3 }, tn.soft, tn.ink, "rect", 0.5);
+      s.text(tn.word, { x: cols[5].x + 0.12, y: y + 0.15, w: cols[5].w - 0.24, h: rowH - 0.3 }, { size: 8.5, bold: true, color: tn.ink, align: "ctr", anchor: "ctr", compact: true });
+    });
+
+    // Footnote 1.
+    const footY = gridY + headH + 4 * rowH + 0.1;
+    s.rect({ x: 0.33, y: footY, w: 9.4, h: 0.01 }, LINE);
+    s.text(`¹ Footnote 1 applies to all yield tests: market-wide stabilized yield, pro forma including this acquisition, must be at least ${pct(CB_TARGETS.market)}. Below ${pct(CB_TARGETS.market)}, the yield tests do not count as a pass, even if the deal-level numbers clear.`,
+      { x: 0.33, y: footY + 0.03, w: 8.8, h: 0.42 }, { size: 7.5, color: MUTED });
+
+    s.notes.push(
+      "Centerbridge returns test. Inputs are the Centerbridge fields on the deal's IC Deck page; a manual entry always overrides the model.",
+      i.sources.unleveredIrr?.from === "model" ? `Unlevered IRR ${pct(i.unleveredIrr)} is from the model: Pro Forma returns block, IRR row, Unlevered column (E8 in the Dalfen template). ${source}` : `Unlevered IRR ${pct(i.unleveredIrr)}: ${i.sources.unleveredIrr ? "entered on the deal" : "not entered and not found in the model"}.`,
+      i.dealType === "lease-up" ? "Lease-up deal: WALT is not used." : i.sources.waltMonths?.from === "model" ? `WALT at closing ${i.waltMonths} months is from the model: Rent Roll Total row, "Remaining Term (mo.)" column (K18 in the template), which is SF-weighted years from the Year 0 closing date ('Pro Forma'!K10), x12.` : `WALT at closing: ${i.waltMonths != null ? `${i.waltMonths} months, entered on the deal` : "not entered and not found in the model"}.`,
+      "Untrended YoC, stabilized YoC, market type, deal type and market pro forma yield are entered on the deal.",
+    );
+  }
+
   // ---- assemble ---------------------------------------------------------
   zip.file("ppt/slideLayouts/slideLayout2.xml", zip.file("ppt/slideLayouts/slideLayout2.xml")!.asText().replace(/\{\{PROPERTY\}\}/g, property.replace(/&/g, "&amp;").replace(/</g, "&lt;")));
   let types = zip.file("[Content_Types].xml")!.asText();
@@ -808,7 +909,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     if (!types.includes(`Extension="${ext}"`)) types = types.replace("</Types>", `<Default Extension="${ext}" ContentType="${mime}"/></Types>`);
   }
   for (const s of slides) {
-    if (input.reference && REFERENCE_EXHIBIT_SLIDES.includes(s.number)) {
+    if (input.reference && REFERENCE_EXHIBIT_SLIDES.includes(s.number) && !generatedOnly.has(s)) {
       // Keep the entire original package: pictures, crops, groups, tables,
       // embedded workbooks and fonts remain intact and editable.
       s.notes = [`Source exhibit retained from ${input.reference.name}. Same-property source snapshot; review dates, tenant information, survey coverage and budget before circulating.`];
@@ -838,7 +939,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       if (!types.includes(`PartName="${part}"`)) types = types.replace("</Types>", `<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.${kind}+xml"/></Types>`);
     }
   }
-  if (slides.length !== 24) throw new Error(`Deck has ${slides.length} slides; expected 24.`);
+  if (slides.length !== 25) throw new Error(`Deck has ${slides.length} slides; expected 25.`);
   const ids = slides.map(s => `<p:sldId id="${256 + s.number}" r:id="rIdDeckSlide${s.number}"/>`).join("");
   zip.file("ppt/presentation.xml", zip.file("ppt/presentation.xml")!.asText().replace(/<p:sldIdLst>[\s\S]*?<\/p:sldIdLst>/, `<p:sldIdLst>${ids}</p:sldIdLst>`));
   const deckRels = zip.file("ppt/_rels/presentation.xml.rels")!.asText().replace(/<Relationship\b[^>]*Type="[^"]*\/slide"[^>]*\/>/g, "");
