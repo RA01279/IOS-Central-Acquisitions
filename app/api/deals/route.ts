@@ -8,6 +8,7 @@ import { getServiceClient } from "@/lib/supabase";
 import { parseMoney } from "@/lib/money";
 import { defaultOwner } from "@/lib/market-owners";
 import { brokerEntries } from "@/lib/broker-contacts";
+import { parseCenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser(req);
@@ -72,6 +73,9 @@ export async function POST(req: NextRequest) {
     // The market's coverer owns a new deal (lib/market-owners.ts), else whoever created it.
     const extra: Record<string, unknown> = { assigned_analyst: await defaultOwner(body.market, body.city, user.email) };
     if (askingPrice !== null) extra.asking_price = askingPrice;
+    // Centerbridge returns test inputs from intake (exec summary slide 25); only when something was entered.
+    const centerbridge = parseCenterbridgeInputs(body.centerbridge);
+    if (Object.values(centerbridge).some(v => v !== null)) extra.centerbridge_inputs = centerbridge;
     if(body.callForOffersOn&&!result.replayed){extra.call_for_offers_on=body.callForOffersOn;extra.investment_review={incomeStatus:"unknown",deadlineSource:body.deadlineSourceQuote.slice(0,2000),deadlineSourceDate:body.deadlineSourceDate,updatedAt:new Date().toISOString(),updatedBy:user.email};}
     if (portfolioId) extra.deal_portfolio_id = portfolioId;
     if (dealId) {

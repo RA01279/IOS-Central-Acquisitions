@@ -102,6 +102,15 @@ export default function DealForm({ prefill, importedFile }: { prefill?: DealImpo
       sellerBrokers: brokerEntriesOf(sellerBrokers),
       sourceBrokerId: form.get("sourceBrokerId") || undefined,
       mla,
+      // Centerbridge returns test (exec summary slide 25). Percents typed,
+      // decimals sent; blank fields stay blank.
+      centerbridge: {
+        marketType: (form.get("cbMarketType") as string) || null,
+        dealType: (form.get("cbDealType") as string) || null,
+        untrendedYoc: num("cbUntrendedYoc") != null ? num("cbUntrendedYoc")! / 100 : null,
+        stabilizedYoc: num("cbStabilizedYoc") != null ? num("cbStabilizedYoc")! / 100 : null,
+        marketProFormaYield: num("cbMarketProFormaYield") != null ? num("cbMarketProFormaYield")! / 100 : null,
+      },
     };
 
     try {
@@ -259,6 +268,43 @@ export default function DealForm({ prefill, importedFile }: { prefill?: DealImpo
           </label>
         )}
       </div>
+
+      <fieldset>
+        <legend>Centerbridge returns test (optional)</legend>
+        <p className="hint">
+          Fills the exec summary’s Centerbridge slide. Unlevered IRR and WALT come from the model; you can change these later on the IC Deck page.
+        </p>
+        <div className="grid-2">
+          <label>
+            Market type
+            <select name="cbMarketType" defaultValue="">
+              <option value="">—</option>
+              <option value="existing">Existing</option>
+              <option value="growth">Growth</option>
+            </select>
+          </label>
+          <label>
+            Deal type
+            <select name="cbDealType" defaultValue="">
+              <option value="">—</option>
+              <option value="single-user">Single-user (100% leased)</option>
+              <option value="lease-up">Lease-up</option>
+            </select>
+          </label>
+          <label>
+            Untrended yield on cost (%)
+            <input name="cbUntrendedYoc" type="number" step="0.01" min="0" max="100" inputMode="decimal" />
+          </label>
+          <label>
+            Stabilized yield on cost (%)
+            <input name="cbStabilizedYoc" type="number" step="0.01" min="0" max="100" inputMode="decimal" />
+          </label>
+          <label>
+            Market-wide stabilized yield, pro forma for this deal (%)
+            <input name="cbMarketProFormaYield" type="number" step="0.01" min="0" max="100" inputMode="decimal" />
+          </label>
+        </div>
+      </fieldset>
 
       <fieldset>
         <legend>MLA status</legend>
