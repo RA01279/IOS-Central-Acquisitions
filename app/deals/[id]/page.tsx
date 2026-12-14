@@ -12,6 +12,7 @@ import { scoreSummary } from "@/lib/site-score";
 import { hex, scoreState, signal } from "@/lib/hopper-tokens";
 import StageActions from "@/components/StageActions";
 import DealEditForm from "@/components/DealEditForm";
+import { parseCenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 import DealContactsPanel from "@/components/DealContactsPanel";
 import OutreachPanel from "@/components/OutreachPanel";
 import TargetingPanel from "@/components/TargetingPanel";
@@ -256,6 +257,7 @@ export default async function DealSummaryPage(props: { params: Promise<{ id: str
           closedPrice={deal.closed_price ?? null}
           owner={deal.assigned_analyst ? String(deal.assigned_analyst).toLowerCase() : null}
           team={team}
+          centerbridge={deal.centerbridge_inputs ? parseCenterbridgeInputs(deal.centerbridge_inputs) : null}
         />
       </section>
 

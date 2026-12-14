@@ -12,6 +12,7 @@ import { parseMoney, parseRate } from "@/lib/money";
 import { transitionError, validDate } from "@/lib/stage-rules";
 import { geocodeAddress } from "@/lib/geocode";
 import { validCoordinates } from "@/lib/location";
+import { mergeCenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 
 // A price off a form: "4,200,000" / "$4.2M" -> 4200000, or null when there's
 // no usable positive number. The DB has CHECK (> 0) on both price columns, so a
@@ -308,7 +309,7 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
   if (body.action === "update_details") {
     const { data: deal } = await supabase
       .from("deals")
-      .select("property_id,stage,closed_price,asset_class")
+      .select("property_id,stage,closed_price,asset_class,centerbridge_inputs")
       .eq("id", params.id)
       .single();
     if (!deal) return NextResponse.json({ error: "Deal not found" }, { status: 404 });
@@ -381,6 +382,10 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
       dealUpdate.asset_class = body.assetClass;
       if (body.assetClass !== deal.asset_class) dealUpdate.classification_basis = `User selected ${body.assetClass} on edit`;
     }
+    // Centerbridge returns test inputs (exec summary slide 25). Only the fields
+    // sent are changed: the IRR and WALT overrides set on the IC Deck page stay.
+    const centerbridge = mergeCenterbridgeInputs((deal as any).centerbridge_inputs, body.centerbridge);
+    if (centerbridge) dealUpdate.centerbridge_inputs = centerbridge;
 
     const { error: dealErr } = await supabase
       .from("deals")

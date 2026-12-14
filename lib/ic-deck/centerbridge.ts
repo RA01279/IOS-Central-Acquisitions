@@ -127,6 +127,22 @@ export function parseCenterbridgeInputs(value: unknown): CenterbridgeInputs {
   };
 }
 
+/**
+ * Applies an edit to the saved inputs. Only the fields present in `patch`
+ * change, so a form that shows five fields can't wipe the other two (the IRR
+ * and WALT overrides set on the IC Deck page). Returns null when there is
+ * nothing to write: no patch, or nothing saved and nothing entered.
+ */
+export function mergeCenterbridgeInputs(saved: unknown, patch: unknown): CenterbridgeInputs | null {
+  if (!patch || typeof patch !== "object") return null;
+  const incoming = parseCenterbridgeInputs(patch);
+  const merged = { ...parseCenterbridgeInputs(saved) };
+  for (const k of Object.keys(EMPTY_CENTERBRIDGE) as Array<keyof CenterbridgeInputs>) {
+    if (k in (patch as object)) (merged as Record<string, unknown>)[k] = incoming[k];
+  }
+  return saved || Object.values(merged).some((v) => v !== null) ? merged : null;
+}
+
 // ---- model fallback -----------------------------------------------------------
 /**
  * Manual entries win. Blank unlevered IRR and WALT come from the model:

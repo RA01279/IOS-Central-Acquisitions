@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateCenterbridge, parseCenterbridgeInputs, resolveCenterbridgeInputs, type CenterbridgeInputs } from "./centerbridge";
+import { evaluateCenterbridge, mergeCenterbridgeInputs, parseCenterbridgeInputs, resolveCenterbridgeInputs, type CenterbridgeInputs } from "./centerbridge";
 import type { ModelSummary } from "./model";
 
 const inputs = (over: Partial<CenterbridgeInputs> = {}): CenterbridgeInputs => ({
@@ -95,6 +95,20 @@ describe("Centerbridge returns test", () => {
     expect(manual).toMatchObject({ unleveredIrr: 0.105, waltMonths: 12 });
     expect(manual.sources.unleveredIrr?.from).toBe("manual");
     expect(evaluateCenterbridge(filled).tests[2].fromModel).toBe(true);
+  });
+
+  it("edits only the fields sent, keeping IRR and WALT overrides", () => {
+    const saved = inputs({ unleveredIrr: 0.105, waltMonths: 12 });
+    const merged = mergeCenterbridgeInputs(saved, { marketType: "growth", dealType: "single-user", untrendedYoc: 0.0755, stabilizedYoc: null, marketProFormaYield: 0.081 });
+    expect(merged).toEqual({ ...saved, marketType: "growth", untrendedYoc: 0.0755, stabilizedYoc: null, marketProFormaYield: 0.081 });
+  });
+
+  it("writes nothing for a blank edit on a deal with no inputs, but lets saved inputs be cleared", () => {
+    const blank = { marketType: null, dealType: null, untrendedYoc: null, stabilizedYoc: null, marketProFormaYield: null };
+    expect(mergeCenterbridgeInputs(null, blank)).toBeNull();
+    expect(mergeCenterbridgeInputs(null, undefined)).toBeNull();
+    expect(mergeCenterbridgeInputs(inputs({ unleveredIrr: null, waltMonths: null }), blank)).toEqual({ ...blank, waltMonths: null, unleveredIrr: null });
+    expect(mergeCenterbridgeInputs(null, { ...blank, marketType: "existing" })).toMatchObject({ marketType: "existing", dealType: null });
   });
 
   it("parses posted values as percents or decimals", () => {

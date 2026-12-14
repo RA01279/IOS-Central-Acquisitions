@@ -7,6 +7,11 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import LocationPreview, { type LocationPoint } from "./LocationPreview";
+import type { CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
+
+// Rates are typed as percents and sent as decimals.
+const pctIn = (v: number | null | undefined) => (v == null ? "" : String(Math.round(v * 1e6) / 1e4));
+const pctOut = (v: FormDataEntryValue | null) => (v == null || String(v).trim() === "" || !Number.isFinite(Number(v)) ? null : Number(v) / 100);
 
 export default function DealEditForm({
   dealId,
@@ -20,8 +25,11 @@ export default function DealEditForm({
   closedPrice,
   owner,
   team,
+  centerbridge,
 }: {
   dealId: string;
+  /** Saved Centerbridge returns test inputs (exec summary slide 25). */
+  centerbridge?: CenterbridgeInputs | null;
   owner: string | null;
   team: { email: string; name: string }[];
   assetClass: string | null;
@@ -85,6 +93,14 @@ export default function DealEditForm({
           contractPrice: form.get("contractPrice"),
           closedPrice: form.get("closedPrice"),
           assignedAnalyst: form.get("assignedAnalyst"),
+          // Only these five; IRR and WALT overrides from the IC Deck page are kept.
+          centerbridge: {
+            marketType: form.get("cbMarketType") || null,
+            dealType: form.get("cbDealType") || null,
+            untrendedYoc: pctOut(form.get("cbUntrendedYoc")),
+            stabilizedYoc: pctOut(form.get("cbStabilizedYoc")),
+            marketProFormaYield: pctOut(form.get("cbMarketProFormaYield")),
+          },
         }),
       });
       if (!res.ok) throw new Error((await res.json()).error ?? "Save failed");
@@ -241,6 +257,40 @@ export default function DealEditForm({
           />
         </label>
       </div>
+      <fieldset>
+        <legend>Centerbridge returns test</legend>
+        <p className="hint">Fills the exec summary’s Centerbridge slide. Unlevered IRR and WALT come from the model (override them on the IC Deck page).</p>
+        <div className="grid-2">
+          <label>
+            Market type
+            <select name="cbMarketType" defaultValue={centerbridge?.marketType ?? ""}>
+              <option value="">—</option>
+              <option value="existing">Existing</option>
+              <option value="growth">Growth</option>
+            </select>
+          </label>
+          <label>
+            Deal type
+            <select name="cbDealType" defaultValue={centerbridge?.dealType ?? ""}>
+              <option value="">—</option>
+              <option value="single-user">Single-user (100% leased)</option>
+              <option value="lease-up">Lease-up</option>
+            </select>
+          </label>
+          <label>
+            Untrended yield on cost (%)
+            <input name="cbUntrendedYoc" type="number" step="0.01" min="0" max="100" inputMode="decimal" defaultValue={pctIn(centerbridge?.untrendedYoc)} />
+          </label>
+          <label>
+            Stabilized yield on cost (%)
+            <input name="cbStabilizedYoc" type="number" step="0.01" min="0" max="100" inputMode="decimal" defaultValue={pctIn(centerbridge?.stabilizedYoc)} />
+          </label>
+          <label>
+            Market-wide stabilized yield, pro forma for this deal (%)
+            <input name="cbMarketProFormaYield" type="number" step="0.01" min="0" max="100" inputMode="decimal" defaultValue={pctIn(centerbridge?.marketProFormaYield)} />
+          </label>
+        </div>
+      </fieldset>
       {error && <p className="error">{error}</p>}
       <div className="stage-actions" style={{ marginBottom: 0 }}>
         <button type="submit" disabled={busy}>
