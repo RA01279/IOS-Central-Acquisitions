@@ -314,17 +314,16 @@ const RATE_FIELDS = [
   ["untrendedYoc", "Untrended yield on cost (%)"],
   ["stabilizedYoc", "Stabilized yield on cost (%)"],
   ["unleveredIrr", "Unlevered IRR (%)"],
-  ["marketProFormaYield", "Market-wide stabilized yield, pro forma for this deal (%)"],
 ] as const;
 const toForm = (v: CenterbridgeInputs | null): CbForm => {
   const x = v ?? EMPTY_CENTERBRIDGE;
   const p = (n: number | null) => (n == null ? "" : String(Math.round(n * 1e6) / 1e4));
   return { marketType: x.marketType ?? "", dealType: x.dealType ?? "", untrendedYoc: p(x.untrendedYoc), stabilizedYoc: p(x.stabilizedYoc),
-    unleveredIrr: p(x.unleveredIrr), marketProFormaYield: p(x.marketProFormaYield), waltMonths: x.waltMonths == null ? "" : String(x.waltMonths) };
+    unleveredIrr: p(x.unleveredIrr), waltMonths: x.waltMonths == null ? "" : String(x.waltMonths) };
 };
 const fromForm = (f: CbForm): CenterbridgeInputs => {
   const rate = (s: string) => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s) / 100);
-  return parseCenterbridgeInputs({ ...f, untrendedYoc: rate(f.untrendedYoc), stabilizedYoc: rate(f.stabilizedYoc), unleveredIrr: rate(f.unleveredIrr), marketProFormaYield: rate(f.marketProFormaYield) });
+  return parseCenterbridgeInputs({ ...f, untrendedYoc: rate(f.untrendedYoc), stabilizedYoc: rate(f.stabilizedYoc), unleveredIrr: rate(f.unleveredIrr) });
 };
 
 function CenterbridgeForm({ dealId, model, saved, onSaved, disabled }: { dealId: string; model: ModelSummary; saved: CenterbridgeInputs | null; onSaved: (v: CenterbridgeInputs) => void; disabled: boolean }) {

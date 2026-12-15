@@ -1,8 +1,8 @@
 // lib/ic-deck/centerbridge.ts
 //
-// The Centerbridge returns test: four hurdles a deal must clear, evaluated
-// from the analyst's inputs on the deal, with the model filling unlevered IRR
-// and WALT when they are left blank. No slide code here; deck.ts draws the
+// The Centerbridge returns test: three hurdles one deal must clear. The only
+// inputs are market type and deal type; every number comes from the model
+// (yields on cost, unlevered IRR, WALT), unless overridden on the IC Deck page. No slide code here; deck.ts draws the
 // result, so the logic can be tested on its own.
 //
 // Criteria:
@@ -11,8 +11,6 @@
 //      closing > 18 months: Existing >= 7.50%, Growth >= 7.75%; Single-user
 //      with WALT <= 18 months is not eligible for the single-user test
 //   3. Unlevered IRR >= 11.00%
-//   4. Footnote 1: market-wide stabilized yield, pro forma including this
-//      deal, >= 8.00%. Below it, tests 1 and 2 do not count as a pass.
 //
 // Rates are decimals (0.0725 = 7.25%). WALT is in months.
 
@@ -28,19 +26,17 @@ export interface CenterbridgeInputs {
   stabilizedYoc: number | null;
   waltMonths: number | null;
   unleveredIrr: number | null;
-  marketProFormaYield: number | null;
 }
 
 export const EMPTY_CENTERBRIDGE: CenterbridgeInputs = {
   marketType: null, dealType: null, untrendedYoc: null, stabilizedYoc: null,
-  waltMonths: null, unleveredIrr: null, marketProFormaYield: null,
+  waltMonths: null, unleveredIrr: null,
 };
 
 export const TARGETS = {
   untrended: { existing: 0.07, growth: 0.075 },
   stabilized: { leaseUp: 0.08, singleUser: { existing: 0.075, growth: 0.0775 } },
   irr: 0.11,
-  market: 0.08,
   /** Single-user deals need a WALT at closing above this many months. */
   minWaltMonths: 18,
 } as const;
@@ -52,7 +48,7 @@ export interface Resolved extends CenterbridgeInputs {
 }
 
 export type Status = "pass" | "fail" | "needs-input" | "not-eligible";
-export type TestKey = "untrended" | "stabilized" | "irr" | "market";
+export type TestKey = "untrended" | "stabilized" | "irr";
 
 export interface TestResult {
   key: TestKey;
@@ -65,8 +61,6 @@ export interface TestResult {
   deal: number | null;
   varianceBps: number | null;
   status: Status;
-  /** The deal-level outcome before Footnote 1 is applied (yield tests only). */
-  dealLevel?: Status;
   note: string | null;
   /** Inputs still blank that this test needs. */
   missing: string[];
@@ -89,7 +83,6 @@ const FIELD_LABELS: Record<keyof CenterbridgeInputs, string> = {
   stabilizedYoc: "stabilized yield on cost",
   waltMonths: "WALT at closing",
   unleveredIrr: "unlevered IRR",
-  marketProFormaYield: "market pro forma yield",
 };
 
 export const pct = (v: number | null | undefined, d = 2) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
@@ -111,7 +104,7 @@ const months = (v: unknown): number | null => {
   return Number.isFinite(n) && n >= 0 && n < 2400 ? n : null;
 };
 
-/** Validates a saved or posted inputs object; anything unreadable is left blank. */
+/** Validates a saved or posted inputs object; anything unreadable is left blank (and unknown keys, such as the retired marketProFormaYield, are dropped). */
 export function parseCenterbridgeInputs(value: unknown): CenterbridgeInputs {
   const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const market = String(v.marketType ?? "").toLowerCase();
@@ -123,14 +116,13 @@ export function parseCenterbridgeInputs(value: unknown): CenterbridgeInputs {
     stabilizedYoc: rate(v.stabilizedYoc),
     waltMonths: months(v.waltMonths),
     unleveredIrr: rate(v.unleveredIrr),
-    marketProFormaYield: rate(v.marketProFormaYield),
   };
 }
 
 /**
  * Applies an edit to the saved inputs. Only the fields present in `patch`
- * change, so a form that shows five fields can't wipe the other two (the IRR
- * and WALT overrides set on the IC Deck page). Returns null when there is
+ * change, so a form that shows only market type and deal type can't wipe the
+ * model overrides set on the IC Deck page. Returns null when there is
  * nothing to write: no patch, or nothing saved and nothing entered.
  */
 export function mergeCenterbridgeInputs(saved: unknown, patch: unknown): CenterbridgeInputs | null {
@@ -235,31 +227,13 @@ export function evaluateCenterbridge(inputs: Resolved): CenterbridgeResult {
   const irr = measured("irr", "Unlevered IRR", `${ge} ${pct(TARGETS.irr)}`, TARGETS.irr, "", i.unleveredIrr, blank("unleveredIrr"), fromModel("unleveredIrr"));
   if (fromModel("unleveredIrr")) irr.note = "From the model (Pro Forma, Unlevered IRR).";
 
-  // 4. Footnote 1: market-wide stabilized yield, pro forma for this deal.
-  const market = measured("market", "Market Pro Forma Yield", `Market-wide stabilized yield, pro forma incl. this deal, ${ge} ${pct(TARGETS.market)}`,
-    TARGETS.market, "", i.marketProFormaYield, blank("marketProFormaYield"));
-
-  // Footnote 1 governs both yield tests: a deal-level pass only counts when
-  // the market test passes too.
-  for (const t of [untrended, stabilized]) {
-    t.dealLevel = t.status;
-    if (t.status !== "pass") continue;
-    if (market.status === "fail") {
-      t.status = "fail";
-      t.note = `Clears the deal-level target, but does not count: market pro forma yield ${pct(i.marketProFormaYield)} is below ${pct(TARGETS.market)} (Footnote 1).`;
-    } else if (market.status === "needs-input") {
-      t.status = "needs-input";
-      t.note = "Clears the deal-level target; counts once the market pro forma yield is entered (Footnote 1).";
-    }
-  }
-
-  const tests = [untrended, stabilized, irr, market];
+  const tests = [untrended, stabilized, irr];
   const misses = tests.filter((t) => t.status === "fail" || t.status === "not-eligible");
   const needsInput = tests.filter((t) => t.status === "needs-input");
   const banner: CenterbridgeResult["banner"] = misses.length
-    ? { text: `Misses ${misses.length} of 4: ${misses.map((t) => t.label).join(", ")}${needsInput.length ? ` · ${needsInput.length} awaiting input` : ""}`, tone: "fail" }
+    ? { text: `Misses ${misses.length} of ${tests.length}: ${misses.map((t) => t.label).join(", ")}${needsInput.length ? ` · ${needsInput.length} awaiting input` : ""}`, tone: "fail" }
     : needsInput.length
-      ? { text: `No misses yet · ${needsInput.length} of 4 awaiting input: ${needsInput.map((t) => t.label).join(", ")}`, tone: "needs-input" }
+      ? { text: `No misses yet · ${needsInput.length} of ${tests.length} awaiting input: ${needsInput.map((t) => t.label).join(", ")}`, tone: "needs-input" }
       : { text: "Meets all Centerbridge criteria", tone: "pass" };
   return { inputs, tests, misses, needsInput, banner, takeaway: takeaway(tests, i) };
 }
@@ -268,22 +242,15 @@ const fmtMonths = (m: number) => `${Number.isInteger(m) ? m : m.toFixed(1)} mont
 
 /** One line, built only from the results. */
 function takeaway(tests: TestResult[], i: Resolved): string {
-  const [untrended, stabilized, irr, market] = tests;
+  const [untrended, stabilized, irr] = tests;
   const parts: string[] = [];
-  const footnoteBlocked = [untrended, stabilized].filter((t) => t.dealLevel === "pass" && t.status === "fail");
   const shortBy = (t: TestResult) => `${t.label.replace("Yield on Cost", "YoC")} is ${Math.abs(t.varianceBps!)} bps short of ${pct(t.target)}`;
 
   if (tests.every((t) => t.status === "pass")) {
     const thinnest = [...tests].sort((a, b) => a.varianceBps! - b.varianceBps!)[0];
-    return `Clears all four hurdles; the thinnest cushion is ${thinnest.label} at ${bps(thinnest.varianceBps)} over ${pct(thinnest.target)}.`;
+    return `Clears all three hurdles; the thinnest cushion is ${thinnest.label} at ${bps(thinnest.varianceBps)} over ${pct(thinnest.target)}.`;
   }
-  if (market.status === "fail") {
-    const lead = footnoteBlocked.length === 2 ? "Both deal-level yields clear their targets, but"
-      : footnoteBlocked.length === 1 ? `${footnoteBlocked[0].label} clears at the deal level, but`
-      : "The";
-    parts.push(`${lead} ${lead === "The" ? "market" : "the market"} pro forma yield of ${pct(i.marketProFormaYield)} is ${Math.abs(market.varianceBps!)} bps under ${pct(TARGETS.market)}${footnoteBlocked.length ? ", so the yield tests do not count (Footnote 1)" : ""}`);
-  }
-  for (const t of [untrended, stabilized].filter((t) => t.dealLevel === "fail")) parts.push(shortBy(t));
+  for (const t of [untrended, stabilized].filter((t) => t.status === "fail")) parts.push(shortBy(t));
   if (stabilized.status === "not-eligible") parts.push(`a ${fmtMonths(i.waltMonths!).replace(" months", "-month")} WALT at closing is too short for the single-user stabilized test`);
   if (irr.status === "fail") parts.push(shortBy(irr));
   const missing = [...new Set(tests.flatMap((t) => t.missing))];

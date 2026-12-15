@@ -107,7 +107,6 @@ export default function DealForm({ prefill, importedFile }: { prefill?: DealImpo
       centerbridge: {
         marketType: (form.get("cbMarketType") as string) || null,
         dealType: (form.get("cbDealType") as string) || null,
-        marketProFormaYield: num("cbMarketProFormaYield") != null ? num("cbMarketProFormaYield")! / 100 : null,
       },
     };
 
@@ -288,10 +287,6 @@ export default function DealForm({ prefill, importedFile }: { prefill?: DealImpo
               <option value="single-user">Single-user (100% leased)</option>
               <option value="lease-up">Lease-up</option>
             </select>
-          </label>
-          <label>
-            Market-wide stabilized yield, pro forma for this deal (%)
-            <input name="cbMarketProFormaYield" type="number" step="0.01" min="0" max="100" inputMode="decimal" />
           </label>
         </div>
       </fieldset>

@@ -93,11 +93,10 @@ export default function DealEditForm({
           contractPrice: form.get("contractPrice"),
           closedPrice: form.get("closedPrice"),
           assignedAnalyst: form.get("assignedAnalyst"),
-          // Only these three; the model-backed overrides (yields on cost, IRR, WALT) set on the IC Deck page are kept.
+          // Only these two; the model overrides (yields on cost, IRR, WALT) set on the IC Deck page are kept.
           centerbridge: {
             marketType: form.get("cbMarketType") || null,
             dealType: form.get("cbDealType") || null,
-            marketProFormaYield: pctOut(form.get("cbMarketProFormaYield")),
           },
         }),
       });
@@ -274,10 +273,6 @@ export default function DealEditForm({
               <option value="single-user">Single-user (100% leased)</option>
               <option value="lease-up">Lease-up</option>
             </select>
-          </label>
-          <label>
-            Market-wide stabilized yield, pro forma for this deal (%)
-            <input name="cbMarketProFormaYield" type="number" step="0.01" min="0" max="100" inputMode="decimal" defaultValue={pctIn(centerbridge?.marketProFormaYield)} />
           </label>
         </div>
       </fieldset>

@@ -21,17 +21,16 @@ const post = async (body: Record<string, unknown>) => {
 describe("new deal intake: Centerbridge inputs", () => {
   beforeEach(() => { updates.length = 0; });
 
-  it("saves the entered inputs as decimals", async () => {
-    const res = await post({ centerbridge: { marketType: "existing", dealType: "single-user", untrendedYoc: 0.0725, stabilizedYoc: 0.078, marketProFormaYield: 0.0835 } });
+  it("saves market type and deal type (the model supplies the numbers)", async () => {
+    const res = await post({ centerbridge: { marketType: "existing", dealType: "single-user" } });
     expect(res.status).toBe(201);
     expect(updates[0].centerbridge_inputs).toEqual({
-      marketType: "existing", dealType: "single-user", untrendedYoc: 0.0725, stabilizedYoc: 0.078,
-      waltMonths: null, unleveredIrr: null, marketProFormaYield: 0.0835,
+      marketType: "existing", dealType: "single-user", untrendedYoc: null, stabilizedYoc: null, waltMonths: null, unleveredIrr: null,
     });
   });
 
   it("writes nothing when the section is left blank", async () => {
-    await post({ centerbridge: { marketType: null, dealType: null, untrendedYoc: null, stabilizedYoc: null, marketProFormaYield: null } });
+    await post({ centerbridge: { marketType: null, dealType: null } });
     await post({});
     expect(updates.map((u) => "centerbridge_inputs" in u)).toEqual([false, false]);
   });
