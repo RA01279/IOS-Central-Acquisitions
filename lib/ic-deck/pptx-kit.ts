@@ -48,6 +48,8 @@ export class SlideBuilder {
   pictures: Array<{ rid: string; bytes: Uint8Array; ext: "png" | "jpeg" }> = [];
   private id = 10;
 
+  /** What the slide is ("mla", "sensitivity", "tenant", ...): styling and source-exhibit retention key off this, not the position. */
+  role = "";
   constructor(readonly number: number, private readonly underwritingFormat = false) {}
 
   /** lineWidth is in points (the outline is drawn only when `line` is set). */
@@ -92,10 +94,10 @@ export class SlideBuilder {
       const emph = !header && o.emphasis?.includes(ri);
       const hl = !header && o.highlight?.some(([r, c]) => r === ri && c === ci);
       const exhibit = this.underwritingFormat;
-      const columnHeader = ri < 0 && (this.number === 9 || this.number === 11);
+      const columnHeader = ri < 0 && (this.role === "mla" || this.role === "sensitivity");
       const section = Boolean(o.sections?.includes(ri));
       const fill = exhibit
-        ? columnHeader ? "F0F0F0" : ri < 0 ? "14213D" : hl ? "D4D4D4" : emph && this.number !== 9 ? "EEEEEE" : "FFFFFF"
+        ? columnHeader ? "F0F0F0" : ri < 0 ? "14213D" : hl ? "D4D4D4" : emph && this.role !== "mla" ? "EEEEEE" : "FFFFFF"
         : header ? NAVY : hl ? "D9E4F2" : ri % 2 ? BAND : "FFFFFF";
       const color = exhibit ? (ri < 0 && !columnHeader ? "FFFFFF" : "111111") : header ? "FFFFFF" : INK;
       const align = o.align?.[ci] ?? "l";

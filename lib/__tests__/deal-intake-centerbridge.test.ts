@@ -25,7 +25,7 @@ describe("new deal intake: Centerbridge inputs", () => {
     const res = await post({ centerbridge: { marketType: "existing", dealType: "single-user" } });
     expect(res.status).toBe(201);
     expect(updates[0].centerbridge_inputs).toEqual({
-      marketType: "existing", dealType: "single-user", untrendedYoc: null, stabilizedYoc: null, waltMonths: null, unleveredIrr: null,
+      marketType: "existing", dealType: "single-user", untrendedYoc: null, stabilizedYoc: null, waltMonths: null, unleveredIrr: null, goingInYield: null,
     });
   });
 

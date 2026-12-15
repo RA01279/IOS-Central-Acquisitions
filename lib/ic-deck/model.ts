@@ -14,6 +14,7 @@
 //     silently is how a stale number reaches IC.
 
 import { excelDate, numberToCol, type CellValue, type Sheet, type Workbook } from "./xlsx-lite";
+import { guardErrors, traceModel, type ModelTrace } from "./trace";
 
 export const MODEL_VERSION = "dalfen-uw-v1";
 
@@ -83,6 +84,8 @@ export interface ModelSummary {
   /** Year 1 real estate taxes (positive), from Memo Pro Forma; absent in older summaries. */
   realEstateTaxes?: number | null;
   sensitivities: { deal: Grid | null; lp: Grid | null; delayed?: { deal: Grid; lp: Grid }; alternate?: { months: number; source: string; deal: Grid; lp: Grid } };
+  /** Headline cells located by label on the Assumptions tab, with their addresses (trace.ts). */
+  trace?: ModelTrace;
   warnings: string[];
 }
 
@@ -122,7 +125,9 @@ function cellShows(cell: string | undefined, r: Ret): boolean {
   return Math.abs(Number(m[1]) - r.irr * 100) <= irrStep / 2 + 1e-9 && Math.abs(Number(m[3]) - r.multiple) <= mulStep / 2 + 1e-9;
 }
 
-export function extractModel(book: Workbook, fileName: string): ModelSummary {
+export function extractModel(rawBook: Workbook, fileName: string): ModelSummary {
+  // A cell holding #REF!, #VALUE!, ... throws when read (trace.ts): the deck never shows a broken figure as blank.
+  const book = guardErrors(rawBook);
   const warnings: string[] = [];
   const es = book.sheet("ES Summary");
   const pf = book.sheet("Pro Forma");
@@ -355,6 +360,7 @@ export function extractModel(book: Workbook, fileName: string): ModelSummary {
     property, capitalization, totalCost, yields, returns, exit, dates, debt, leasing, rentRoll, cashFlow, realEstateTaxes,
     modelExhibit: readModelExhibit(book, price, returns.levered.irr, warnings),
     sensitivities: { deal, lp, delayed },
+    trace: traceModel(book),
     warnings,
   };
 }

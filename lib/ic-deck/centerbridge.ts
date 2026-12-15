@@ -1,8 +1,9 @@
 // lib/ic-deck/centerbridge.ts
 //
 // The Centerbridge returns test: three hurdles one deal must clear. The only
-// inputs are market type and deal type; every number comes from the model
-// (yields on cost, unlevered IRR, WALT), unless overridden on the IC Deck page. No slide code here; deck.ts draws the
+// typed inputs are market type and deal type; every number comes from the
+// model (yields on cost, unlevered IRR, going-in, WALT, each labeled with its
+// cell), unless overridden on the IC Deck page. No slide code here; deck.ts draws the
 // result, so the logic can be tested on its own.
 //
 // Criteria:
@@ -26,11 +27,30 @@ export interface CenterbridgeInputs {
   stabilizedYoc: number | null;
   waltMonths: number | null;
   unleveredIrr: number | null;
+  /** In-place NOI / purchase price. Informational only: no target, not counted in the banner. */
+  goingInYield: number | null;
 }
 
 export const EMPTY_CENTERBRIDGE: CenterbridgeInputs = {
   marketType: null, dealType: null, untrendedYoc: null, stabilizedYoc: null,
-  waltMonths: null, unleveredIrr: null,
+  waltMonths: null, unleveredIrr: null, goingInYield: null,
+};
+
+/**
+ * The untrended yield on cost basis, in one place. Default: mark-to-market NOI
+ * (market rent at closing, no growth) over all-in cost, the Assumptions tab's
+ * "MTM Cap Rate vs. All-in Cost" (14555: J7). Switch to "in-place-all-in" for
+ * in-place NOI over all-in cost: the going-in row's $ NOI over the all-in
+ * basis (14555: K5 / L7).
+ */
+export type UntrendedBasis = "mtm-all-in" | "in-place-all-in";
+export const UNTRENDED_BASIS: UntrendedBasis = "mtm-all-in";
+
+/** Where the Centerbridge slide sits in the exec summary: right after the Executive Summary. */
+export const CENTERBRIDGE_SLIDE = 3;
+export const UNTRENDED_BASIS_LABEL: Record<UntrendedBasis, string> = {
+  "mtm-all-in": "MTM NOI / all-in cost",
+  "in-place-all-in": "In-place NOI / all-in cost",
 };
 
 export const TARGETS = {
@@ -45,6 +65,7 @@ export const TARGETS = {
 export type Source = "manual" | "model";
 export interface Resolved extends CenterbridgeInputs {
   sources: Partial<Record<keyof CenterbridgeInputs, { from: Source; detail?: string }>>;
+  basis: UntrendedBasis;
 }
 
 export type Status = "pass" | "fail" | "needs-input" | "not-eligible";
@@ -72,8 +93,12 @@ export interface CenterbridgeResult {
   tests: TestResult[];
   misses: TestResult[];
   needsInput: TestResult[];
-  banner: { text: string; tone: "pass" | "fail" | "needs-input" };
+  /** text is exactly "Meets all Centerbridge criteria" or "Misses N of 3" (or the awaiting-input line); detail names the tests. */
+  banner: { text: string; tone: "pass" | "fail" | "needs-input"; detail: string };
   takeaway: string;
+  /** Informational KPI, never tested or counted. */
+  goingIn: { value: number | null; fromModel: boolean; ref: string | null };
+  basis: { key: UntrendedBasis; label: string };
 }
 
 const FIELD_LABELS: Record<keyof CenterbridgeInputs, string> = {
@@ -83,6 +108,7 @@ const FIELD_LABELS: Record<keyof CenterbridgeInputs, string> = {
   stabilizedYoc: "stabilized yield on cost",
   waltMonths: "WALT at closing",
   unleveredIrr: "unlevered IRR",
+  goingInYield: "going-in yield",
 };
 
 export const pct = (v: number | null | undefined, d = 2) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
@@ -104,7 +130,7 @@ const months = (v: unknown): number | null => {
   return Number.isFinite(n) && n >= 0 && n < 2400 ? n : null;
 };
 
-/** Validates a saved or posted inputs object; anything unreadable is left blank (and unknown keys, such as the retired marketProFormaYield, are dropped). */
+/** Validates a saved or posted inputs object; anything unreadable is left blank. */
 export function parseCenterbridgeInputs(value: unknown): CenterbridgeInputs {
   const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const market = String(v.marketType ?? "").toLowerCase();
@@ -116,13 +142,14 @@ export function parseCenterbridgeInputs(value: unknown): CenterbridgeInputs {
     stabilizedYoc: rate(v.stabilizedYoc),
     waltMonths: months(v.waltMonths),
     unleveredIrr: rate(v.unleveredIrr),
+    goingInYield: rate(v.goingInYield),
   };
 }
 
 /**
  * Applies an edit to the saved inputs. Only the fields present in `patch`
- * change, so a form that shows only market type and deal type can't wipe the
- * model overrides set on the IC Deck page. Returns null when there is
+ * change, so a form that shows five fields can't wipe the other two (the IRR
+ * and WALT overrides set on the IC Deck page). Returns null when there is
  * nothing to write: no patch, or nothing saved and nothing entered.
  */
 export function mergeCenterbridgeInputs(saved: unknown, patch: unknown): CenterbridgeInputs | null {
@@ -137,11 +164,7 @@ export function mergeCenterbridgeInputs(saved: unknown, patch: unknown): Centerb
 
 // ---- model fallback -----------------------------------------------------------
 /**
- * Manual entries win. Blank yields on cost, unlevered IRR and WALT come from the model:
- *  - Untrended yield on cost: Pro Forma "MTM Cap Rate vs. All-in Cost" (C80 in
- *    the template): market rent at closing x SF over all-in cost, no growth.
- *  - Stabilized yield on cost: ES Summary "Return on Cost at Exit" (= Pro Forma
- *    C81 "Yield on Cost at Exit"): exit-year NOI over all-in cost, trended.
+ * Manual entries win. Blank unlevered IRR and WALT come from the model:
  *  - Unlevered IRR: Pro Forma returns block, the "IRR" row under the
  *    "Unlevered" column (E8 in the Dalfen UW template, = 'Monthly CF'!E11).
  *  - WALT: Rent Roll "Total" row, "Remaining Term (mo.)" column (K18 in the
@@ -149,28 +172,32 @@ export function mergeCenterbridgeInputs(saved: unknown, patch: unknown): Centerb
  *    (SUMPRODUCT(months, SF) / SF / 12); each tenant's months are counted
  *    from 'Pro Forma'!K10, the Year 0 date = acquisition/closing. x12 = months.
  */
-export function resolveCenterbridgeInputs(saved: CenterbridgeInputs | null | undefined, model: ModelSummary | null): Resolved {
-  const base = saved ?? EMPTY_CENTERBRIDGE;
+export function resolveCenterbridgeInputs(saved: CenterbridgeInputs | null | undefined, model: ModelSummary | null, basis: UntrendedBasis = UNTRENDED_BASIS): Resolved {
+  const base = { ...EMPTY_CENTERBRIDGE, ...(saved ?? {}) };
   const sources: Resolved["sources"] = {};
   for (const k of Object.keys(base) as Array<keyof CenterbridgeInputs>) if (base[k] != null) sources[k] = { from: "manual" };
-  let unleveredIrr = base.unleveredIrr, waltMonths = base.waltMonths, untrendedYoc = base.untrendedYoc, stabilizedYoc = base.stabilizedYoc;
-  if (untrendedYoc == null && model?.yields.mtmCapAllIn != null) {
-    untrendedYoc = model.yields.mtmCapAllIn;
-    sources.untrendedYoc = { from: "model", detail: "Pro Forma, MTM Cap Rate vs. All-in Cost" };
+  const out: CenterbridgeInputs = { ...base };
+  const t = model?.trace ?? {};
+  // Fill one blank field from the model; `ref` names the cell(s), confirmed by label in trace.ts.
+  const fill = (k: keyof CenterbridgeInputs, value: number | null | undefined, ref: string | undefined, what: string) => {
+    if (out[k] != null || value == null || !Number.isFinite(value)) return;
+    (out as unknown as Record<string, unknown>)[k] = value;
+    sources[k] = { from: "model", detail: ref ? `${ref} (${what})` : what };
+  };
+  if (basis === "mtm-all-in") {
+    fill("untrendedYoc", t.mtmAllIn?.value ?? model?.yields.mtmCapAllIn, t.mtmAllIn?.ref, "MTM Cap Rate vs. All-in Cost");
+  } else {
+    const noi = t.inPlaceNoi?.value, cost = t.allInBasis?.value ?? model?.totalCost.amount ?? undefined;
+    fill("untrendedYoc", noi != null && cost ? noi / cost : null, t.inPlaceNoi && t.allInBasis ? `${t.inPlaceNoi.ref} / ${t.allInBasis.ref}` : undefined, "in-place NOI / all-in cost");
   }
-  if (stabilizedYoc == null && model?.yields.returnOnCostAtExit != null) {
-    stabilizedYoc = model.yields.returnOnCostAtExit;
-    sources.stabilizedYoc = { from: "model", detail: "ES Summary, Return on Cost at Exit" };
-  }
-  if (unleveredIrr == null && model?.returns.unlevered.irr != null) {
-    unleveredIrr = model.returns.unlevered.irr;
-    sources.unleveredIrr = { from: "model", detail: "Pro Forma returns block, Unlevered IRR" };
-  }
-  if (waltMonths == null && model?.rentRoll.waltYears != null) {
-    waltMonths = Math.round(model.rentRoll.waltYears * 12 * 10) / 10;
-    sources.waltMonths = { from: "model", detail: `Rent Roll total WALT (${model.rentRoll.waltYears.toFixed(2)} yrs from closing)` };
-  }
-  return { ...base, unleveredIrr, waltMonths, untrendedYoc, stabilizedYoc, sources };
+  fill("stabilizedYoc", t.stabilizedYoc?.value ?? model?.yields.returnOnCostAtExit, t.stabilizedYoc?.ref, t.stabilizedYoc?.label.replace(/, % Cap Rate$/, "") ?? "Return on Cost at Exit");
+  // Always the unlevered IRR, never the levered headline.
+  fill("unleveredIrr", t.unleveredIrr?.value ?? model?.returns.unlevered.irr, t.unleveredIrr?.ref, "Unlevered IRR");
+  fill("goingInYield", t.goingIn?.value ?? model?.yields.goingIn, t.goingIn?.ref, "Going-in Cap Rate: in-place NOI / purchase price");
+  const waltYears = t.waltYears?.value ?? model?.rentRoll.waltYears;
+  // The Rent Roll total is SF-weighted *years* despite its "(mo.)" heading; x12 = months.
+  fill("waltMonths", waltYears != null ? Math.round(waltYears * 12 * 10) / 10 : null, t.waltYears?.ref, `Rent Roll total WALT, ${waltYears?.toFixed(2)} yrs x 12`);
+  return { ...out, sources, basis };
 }
 
 // ---- the tests ----------------------------------------------------------------
@@ -225,17 +252,23 @@ export function evaluateCenterbridge(inputs: Resolved): CenterbridgeResult {
 
   // 3. Unlevered IRR.
   const irr = measured("irr", "Unlevered IRR", `${ge} ${pct(TARGETS.irr)}`, TARGETS.irr, "", i.unleveredIrr, blank("unleveredIrr"), fromModel("unleveredIrr"));
-  if (fromModel("unleveredIrr")) irr.note = "From the model (Pro Forma, Unlevered IRR).";
+  if (fromModel("unleveredIrr")) irr.note = `From the model: ${i.sources.unleveredIrr?.detail ?? "Unlevered IRR"}.`;
 
   const tests = [untrended, stabilized, irr];
   const misses = tests.filter((t) => t.status === "fail" || t.status === "not-eligible");
   const needsInput = tests.filter((t) => t.status === "needs-input");
+  const names = (list: TestResult[]) => list.map((t) => t.label).join(", ");
   const banner: CenterbridgeResult["banner"] = misses.length
-    ? { text: `Misses ${misses.length} of ${tests.length}: ${misses.map((t) => t.label).join(", ")}${needsInput.length ? ` · ${needsInput.length} awaiting input` : ""}`, tone: "fail" }
+    ? { text: `Misses ${misses.length} of ${tests.length}`, tone: "fail", detail: `${names(misses)}${needsInput.length ? ` · ${needsInput.length} awaiting input: ${names(needsInput)}` : ""}` }
     : needsInput.length
-      ? { text: `No misses yet · ${needsInput.length} of ${tests.length} awaiting input: ${needsInput.map((t) => t.label).join(", ")}`, tone: "needs-input" }
-      : { text: "Meets all Centerbridge criteria", tone: "pass" };
-  return { inputs, tests, misses, needsInput, banner, takeaway: takeaway(tests, i) };
+      ? { text: `No misses yet · ${needsInput.length} of ${tests.length} awaiting input`, tone: "needs-input", detail: names(needsInput) }
+      : { text: "Meets all Centerbridge criteria", tone: "pass", detail: "" };
+  const goingInSource = i.sources.goingInYield;
+  return {
+    inputs, tests, misses, needsInput, banner, takeaway: takeaway(tests, i),
+    goingIn: { value: i.goingInYield, fromModel: goingInSource?.from === "model", ref: goingInSource?.from === "model" ? goingInSource.detail?.split(" (")[0] ?? null : null },
+    basis: { key: i.basis, label: UNTRENDED_BASIS_LABEL[i.basis] },
+  };
 }
 
 const fmtMonths = (m: number) => `${Number.isInteger(m) ? m : m.toFixed(1)} months`;

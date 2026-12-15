@@ -1,6 +1,6 @@
 // lib/ic-deck/deck.ts
 //
-// The IC executive summary, in the Aldine reference order (24 slides), plus the Centerbridge returns test last. Every
+// The IC executive summary in the Lathrop reference order, with the Centerbridge returns test at CENTERBRIDGE_SLIDE. Every
 // figure comes from one of three places, and each slide's notes say which:
 //   - the acquisition model (ModelSummary, read from the workbook's cached values)
 //   - Hopper records (deal, LOI terms, comps, owned assets)
@@ -17,9 +17,9 @@ import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
 import type { TaxSummary } from "../property-taxes/summary";
 import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
-import { REFERENCE_EXHIBIT_SLIDES, validateReference, referenceBudget } from "./reference";
+import { referenceRoles, validateReference, referenceBudget } from "./reference";
 import type { DeckPhotos, DeckSnips } from "./exhibits";
-import { evaluateCenterbridge, resolveCenterbridgeInputs, bps as fmtBps, TARGETS as CB_TARGETS, type CenterbridgeInputs, type Status as CbStatus } from "./centerbridge";
+import { evaluateCenterbridge, resolveCenterbridgeInputs, bps as fmtBps, TARGETS as CB_TARGETS, CENTERBRIDGE_SLIDE, type CenterbridgeInputs, type Status as CbStatus } from "./centerbridge";
 
 export interface DeckComp {
   n: number;
@@ -102,7 +102,11 @@ const date = (iso: string | null | undefined) => {
 };
 const monthYear = (d: Date) => `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 const monthYearIso = (iso: string | null | undefined) => (iso ? `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}` : "—");
-const millions = (v: number) => `$${(v / 1e6).toFixed(2)}M`;
+const millions = (v: number) => `${(v / 1e6).toFixed(2)}M`;
+const CB_INPUT_LABELS: Record<keyof CenterbridgeInputs, string> = {
+  marketType: "Market type", dealType: "Deal type", untrendedYoc: "Untrended YoC", stabilizedYoc: "Stabilized YoC",
+  waltMonths: "WALT at closing", unleveredIrr: "Unlevered IRR", goingInYield: "Going-in yield",
+};
 
 const OPEN = (what: string): Para => ({ runs: [{ text: `[Analyst: ${what}]`, color: "B4541A", italic: true }] });
 const DRAFT_TAG = { text: "  Sourced draft — verify", color: "B4541A", italic: true, bold: false, size: 7 };
@@ -176,11 +180,16 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.notes.push(`${title} — agent draft (IC deck narrative, ${narrative!.runAt || "date unknown"}). Verify each point against its source before circulating.`);
     s.notes.push(...sec.sources.map((x) => "Source: " + x), ...sec.unverified.map((x) => "Unverified: " + x));
   };
-  const slide = (title?: string) => {
+  // The Centerbridge slide is drawn when the deck reaches CENTERBRIDGE_SLIDE, so
+  // that one constant sets its position (renderCenterbridge is hoisted below).
+  let centerbridgeDrawn = false;
+  const slide = (title?: string, role = "") => {
+    if (!centerbridgeDrawn && role !== "centerbridge" && slides.length + 1 === CENTERBRIDGE_SLIDE) { centerbridgeDrawn = true; renderCenterbridge(); }
     const number = slides.length + 1;
     // Title band as on the exec summary master; the draft/build line goes in the
     // notes, since the master carries no footer.
     const s = new SlideBuilder(number, true);
+    s.role = role;
     if (title) { s.title(title); s.pageNumber(); s.notes.push(footer); }
     slides.push(s);
     return s;
@@ -238,7 +247,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 2. Executive Summary --------------------------------------------------
   {
-    const s = slide("Executive Summary");
+    const s = slide("Executive Summary", "summary");
     // Headline band and KPI badges as on the exec summary master: one italic
     // line, six navy-bordered badges (value / metric / basis), a navy rule.
     const leased = occupied == null ? "" : occupied >= 0.999 ? "100% Leased " : occupied > 0 ? `${pct(occupied, 0)} Leased ` : "Vacant ";
@@ -339,14 +348,14 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 3-5. Location and aerials --------------------------------------------
   {
-    const s = slide("Location Overview");
+    const s = slide("Location Overview", "location");
     mapOrPlaceholder(s, "location", "Location map of the subject in its metro.", { x: 0.3, y: 1.42, w: 9.4, h: 5.45 });
-    const s4 = slide("Aerial Overview");
+    const s4 = slide("Aerial Overview", "aerial");
     mapOrPlaceholder(s4, "aerial", "Aerial of the subject with highway access annotated.", { x: 0.3, y: 1.42, w: 9.4, h: 5.0 });
     const hw = input.site?.highway;
     s4.text([hw ? { runs: [{ text: hw.caption, bold: true, color: NAVY }] } : OPEN("annotate nearest highway / interchange and drive time")], { x: 0.3, y: 6.47, w: 9.4, h: 0.45 }, { size: 10 });
     if (hw) s4.notes.push(hw.source, "Map: H = closest point of the highway (white route); R = nearest on-ramp (yellow route).");
-    const s5 = slide("Aerial Snapshot");
+    const s5 = slide("Aerial Snapshot", "aerialClose");
     mapOrPlaceholder(s5, "aerialClose", "Close aerial of the site with the yard outlined.", { x: 0.3, y: 1.42, w: 9.4, h: 5.0 });
     const pc = input.site?.parcel;
     const parcelLine: Para | null = !pc ? null : pc.matchesDeal === false
@@ -358,7 +367,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 6. Property snapshots ------------------------------------------------
   {
-    const s = slide("Property Snapshots");
+    const s = slide("Property Snapshots", "snapshots");
     const site = input.photos?.site ?? [];
     [[0.3, 1.45], [5.05, 1.45], [0.3, 4.2], [5.05, 4.2]].forEach(([x, y], i) => {
       const box = { x, y, w: 4.65, h: 2.6 };
@@ -369,7 +378,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 7. Tenant overview ---------------------------------------------------
   {
-    const s = slide("Tenant Overview");
+    const s = slide("Tenant Overview", "tenant");
     const t = drafted("tenant"), credit = drafted("tenantCredit");
     // With a logo the narrative moves right of it; with tenant photos they take
     // the bottom of the slide and the lease table is left to the rent roll (slide 9).
@@ -408,20 +417,20 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // The Excel picture of snip_model (exactly the master's slide) when the helper
   // has exported it for this UW version; else the exhibit or tables redrawn.
   if (input.snips?.snip_model) {
-    const s = slide("Model – Base Case");
+    const s = slide("Model – Base Case", "model");
     s.picture(input.snips.snip_model, { x: 0.3, y: 1.3, w: 9.4, h: 6.1 });
     if (modelTax != null) s.notes.push("Model Year 1 real estate taxes: " + usd(modelTax) + ".");
     if (tax) s.notes.push("Latest researched tax bill: " + usd(tax.amount) + " (" + tax.year + "). " + tax.coverage, ...tax.caveats);
     if (taxFlag) s.notes.push(taxFlag);
   } else if (m.modelExhibit) {
-    const s = slide("Model – Base Case");
+    const s = slide("Model – Base Case", "model");
     renderAssumptionsExhibit(s, m.modelExhibit);
     s.notes.push(source + ": Assumptions worksheet, workbook-defined snip_model range.");
     if (modelTax != null) s.notes.push("Model Year 1 real estate taxes: " + usd(modelTax) + ".");
     if (tax) s.notes.push("Latest researched tax bill: " + usd(tax.amount) + " (" + tax.year + "). " + tax.coverage, ...tax.caveats);
     if (taxFlag) s.notes.push(taxFlag);
   } else {
-    const s = slide("Model – Base Case");
+    const s = slide("Model – Base Case", "model");
     const returnsBottom = s.table(["Returns", "Levered LP", "Unlevered", "Levered"], [
       ["IRR", pct(m.returns.lp.irr), pct(m.returns.unlevered.irr), pct(m.returns.levered.irr)],
       ["Equity multiple", mult(m.returns.lp.multiple), mult(m.returns.unlevered.multiple), mult(m.returns.levered.multiple)],
@@ -468,7 +477,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 9. Market leasing assumptions ---------------------------------------
   {
-    const s = slide("Market Leasing Assumptions – Base Case");
+    const s = slide("Market Leasing Assumptions – Base Case", "mla");
     const rowHeight = Math.min(0.24, 3.94 / (2 * m.rentRoll.rows.length + 4));
     const rentTop = 2.35;
     s.text("RENT ROLL", { x: 0.31, y: 1.76, w: 9.37, h: 0.18 }, { size: 7, bold: true, fill: "14213D", color: "FFFFFF" });
@@ -506,7 +515,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 10. Cash flow --------------------------------------------------------
   {
-    const s = slide("Cash Flow – Base Case");
+    const s = slide("Cash Flow – Base Case", "cashflow");
     if (input.snips?.snip_cashflow) {
       s.picture(input.snips.snip_cashflow, { x: 0.3, y: 1.3, w: 9.4, h: 6.1 });
     } else {
@@ -528,7 +537,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   const sens = input.snips ?? {};
   if (sens.snip_sensitivity_1 && sens.snip_sensitivity_2) {
     // The master's layout: three rows of paired Excel pictures (deal | LP).
-    const s = slide("Sensitivity Analysis – Base Case");
+    const s = slide("Sensitivity Analysis – Base Case", "sensitivity");
     const baseMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
     const altMonths = baseMonths === 60 ? 36 : baseMonths === 36 ? 60 : null;
     const years = (mo: number | null) => (mo == null ? "Model Hold" : mo % 12 === 0 ? `${mo / 12}-Year Hold` : `${mo}-Month Hold`);
@@ -561,7 +570,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     }
     s.notes.push(source + ": Excel pictures of the model's sensitivity ranges (the other hold recalculated in Excel by the Hopper helper, on a copy).");
   } else {
-    const s = slide("Sensitivity Analysis – Base Case");
+    const s = slide("Sensitivity Analysis – Base Case", "sensitivity");
     const grids = [m.sensitivities.deal, m.sensitivities.lp];
     const sensitivityChecks = m.warnings.filter(w => /sensitivity|data tables/i.test(w) && !/uses the price/i.test(w));
     const holdMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
@@ -657,7 +666,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const sourceRuns = [{ text: sourceLine, color: MUTED }, ...(stale ? [{ text: " Inventory is over a year old — confirm it is current.", color: "B4541A", bold: true }] : [])];
 
     // 12. Tables: tenant usage and owner profile, as in the Golden Spike canvas.
-    const s = slide(`${where} IOS Market Canvas`);
+    const s = slide(`${where} IOS Market Canvas`, "canvas");
     const cols = ["", "Properties", "Gross AC", "% of Total", "Occupied AC", "Vacancy %", "Mean AC", "Std. Dev. AC"];
     const row = (r: CanvasRow, label = r.label) => [label, n0(r.count), ac2(r.acres), pct(r.share), ac2(r.occupiedAcres), pct(r.vacancy), ac2(r.mean), ac2(r.stdev)];
     const opts = (n: number) => ({ size: 8, headerSize: 8, widths: [2.5, 0.95, 1.0, 0.95, 1.05, 0.9, 0.85, 0.95], align: ["l", "r", "r", "r", "r", "r", "r", "r"] as Array<"l" | "r">, emphasis: [n], rowHeight: 0.235 });
@@ -671,7 +680,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
     // 13-15. Maps colored by occupancy / tenant use / owner type, legend on the right.
     const mapSlide = (sub: string, key: "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", legend: Record<string, string>, rows: CanvasRow[], withMarket: boolean, by: "occupancy" | "tenantUse" | "owner") => {
-      const m = slide(`${where} IOS Market Canvas – ${sub}`);
+      const m = slide(`${where} IOS Market Canvas – ${sub}`, key);
       const pic = input.maps[key];
       if (pic) {
         // Native dots over the fixed map view: crisp, editable, any number of colors.
@@ -716,7 +725,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const where = deal.submarket || deal.market || cityState;
     const mk = drafted("market");
     for (const sub of ["", " – Occupancy Breakdown", " – Tenancy Breakdown", " – Ownership Breakdown"]) {
-      const s = slide(`${where} IOS Market Canvas${sub}`);
+      const s = slide(`${where} IOS Market Canvas${sub}`, ["canvas", "canvasOccupancy", "canvasTenancy", "canvasOwnership"][["", " – Occupancy Breakdown", " – Tenancy Breakdown", " – Ownership Breakdown"].indexOf(sub)]);
       const what = `${where} IOS market canvas${sub.replace(" – ", ": ").toLowerCase()} exhibit, with survey source and date.`;
       if (sub === "" && mk) {
         s.text([{ runs: [{ text: "Market", bold: true, color: NAVY }, DRAFT_TAG] }, ...mk.bullets.map((b): Para => ({ runs: [{ text: b }], bullet: true }))], { x: 0.3, y: 1.45, w: 3.6, h: 5.35 }, { size: 9.5 });
@@ -729,7 +738,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // 16-19. Comps ---------------------------------------------------------
   const compSlides = (kind: "Lease" | "Sale", comps: DeckComp[], mapKey: "leaseComps" | "saleComps") => {
     const radius = input.compRadii?.[kind === "Lease" ? "lease" : "sale"] ?? input.compRadiusMiles;
-    const s = slide(`${kind} Comps`);
+    const s = slide(`${kind} Comps`, `${kind.toLowerCase()}Comps`);
     if (!comps.length) s.placeholder(`No ${kind.toLowerCase()} comps in Hopper within ${radius} miles and 24 months. Add comps on the Comps page.`, { x: 0.3, y: 1.45, w: 9.4, h: 4 });
     else if (kind === "Lease") {
       s.table(["#", "Address", "Date", "Bldg SF", "Site AC", "Rent (as quoted)", comps[0]?.normalizedUnit ?? "$/SF Bldg/Mo", "Tenant", "Dist."],
@@ -742,40 +751,15 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     }
     s.text([{ runs: [{ text: `Hopper comp repository: ranked by recency, distance, size and coverage within ${radius} miles and 24 months.${kind === "Lease" ? " * Date estimated from lease expiration." : ""}`, color: MUTED }] }], { x: 0.3, y: 6.55, w: 9.4, h: 0.35 }, { size: 8 });
     s.notes.push(`Hopper comps: ${comps.map((c) => `#${c.n} ${c.address}`).join("; ") || "none in range"}.`);
-    const map = slide(`${kind} Comps`);
+    const map = slide(`${kind} Comps`, `${kind.toLowerCase()}CompsMap`);
     mapOrPlaceholder(map, mapKey, `Map of the ${kind.toLowerCase()} comps, numbered to match the table.`, { x: 0.3, y: 1.42, w: 9.4, h: 5.45 });
   };
   compSlides("Lease", input.leaseComps, "leaseComps");
   compSlides("Sale", input.saleComps, "saleComps");
 
-  // 20-21. Portfolio -----------------------------------------------------
-  {
-    const where = deal.market || cityState;
-    const s = slide(`${where} Portfolio Context`);
-    if (input.assets.length) mapOrPlaceholder(s, "portfolio", `Map of owned ${where} assets with the subject.`, { x: 0.3, y: 1.42, w: 9.4, h: 5.45 });
-    else s.placeholder(`No owned assets recorded in ${where}.`, { x: 0.3, y: 1.42, w: 9.4, h: 5.45 });
-    const pf = slide(`${where} Pro Forma Portfolio`);
-    const knownSf = input.assets.reduce((sum, a) => sum + (a.buildingSf ?? 0), 0);
-    const knownAc = input.assets.reduce((sum, a) => sum + (a.acres ?? 0), 0);
-    pf.table(["Portfolio", "Assets", "Recorded Building SF", "Recorded Site AC"], [
-      ["Owned within 50 miles", String(input.assets.length), n0(knownSf), ac(knownAc)],
-      ["Proposed acquisition", "1", n0(m.property.buildingSf), ac(m.property.acres)],
-      ["Pro forma (subject added)", String(input.assets.length + 1), n0(knownSf + (m.property.buildingSf ?? 0)), ac(knownAc + (m.property.acres ?? 0))],
-    ], { x: 0.3, y: 1.65, w: 9.4, h: 2 }, { size: 11, emphasis: [2], align: ["l", "r", "r", "r"], rowHeight: 0.42 });
-    pf.text(`Subject purchase price: ${usd(price)}; all-in cost: ${usd(m.totalCost.amount)}. Recorded area totals exclude assets with missing sizes; these are not total market inventory or portfolio valuations. The acquisition is proposed, not an asset already owned.`, { x: 0.3, y: 3.8, w: 9.4, h: 1.2 }, { size: 11 });
-    pf.notes.push(source, "Hopper owned assets within 50 miles of the subject, capped at the nearest 15. Does not imply portfolio NOI, value or returns; those require the portfolio model.");
-    const t = slide("Portfolio Breakdown");
-    if (input.assets.length) {
-      t.table(["#", "Address", "City", "Site AC", "Bldg SF", "Status", "Occupancy", "Dist. to Subject"],
-        input.assets.map((a, i) => [String(i + 1), a.address, a.city ?? "—", a.acres?.toFixed(2) ?? "—", n0(a.buildingSf), a.status, a.occupancy ?? "—", a.distanceMi == null ? "—" : `${a.distanceMi.toFixed(1)} mi`]),
-        { x: 0.3, y: 1.45, w: 9.4, h: 5 }, { size: 8, widths: [0.3, 2.6, 1.2, 0.8, 0.9, 0.9, 0.9, 1.1], align: ["ctr", "l", "l", "r", "r", "l", "l", "r"], rowHeight: 0.26 });
-    } else t.placeholder(`No owned assets recorded in ${where}.`, { x: 0.3, y: 1.45, w: 9.4, h: 3 });
-    t.notes.push("Hopper owned-asset records (Our assets).");
-  }
-
   // 22. Pursuit terms ----------------------------------------------------
   {
-    const s = slide("Pursuit Terms");
+    const s = slide("Pursuit Terms", "pursuit");
     const recorded = deal.contractPrice ?? deal.lastOffer?.price ?? null;
     const rows: string[][] = [
       ["Purchase price (model)", usd(price)],
@@ -798,7 +782,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 23. DD budget ----------------------------------------------------------
   {
-    const s = slide("Due Diligence Budget");
+    const s = slide("Due Diligence Budget", "ddBudget");
     s.table(["Deposits", "Dalfen", "Partner", "Total"], [["Refundable deposit", "", "", deal.loi.depositAmount ? (/^\$/.test(deal.loi.depositAmount) ? deal.loi.depositAmount : "$" + deal.loi.depositAmount) : ""], ["Total", "", "", ""]],
       { x: 1.5, y: 1.6, w: 7, h: 0.9 }, { size: 10, widths: [2.4, 1, 1, 1], align: ["l", "r", "r", "r"], emphasis: [1], rowHeight: 0.3 });
     s.table(["Projected Diligence Costs", "Dalfen", "Partner", "Total"], [["Phase I", "", "", ""], ["Zoning", "", "", ""], ["Title search", "", "", ""], ["Legal", "", "", ""], ["Contingency", "", "", ""], ["Total", "", "", ""]],
@@ -806,12 +790,12 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.text([OPEN("enter quotes and the partner split; Hopper does not hold diligence budgets")], { x: 1.5, y: 5.2, w: 7, h: 0.4 }, { size: 9 });
   }
 
-  // Last. Centerbridge returns test ----------------------------------------
-  // Added after every other slide so no existing slide moves. Market type and
-  // deal type are set on the deal; every number comes from the model (labeled
-  // "from model") unless overridden on the IC Deck page.
-  {
-    const s = slide("Centerbridge Returns Test");
+  // Centerbridge returns test ---------------------------------------------
+  // Drawn at CENTERBRIDGE_SLIDE (slide() calls this when the deck gets there).
+  // Inputs are the deal's saved Centerbridge fields; any blank yield, IRR,
+  // going-in yield or WALT comes from the model, labeled with its cell.
+  function renderCenterbridge() {
+    const s = slide("Centerbridge Returns Test", "centerbridge");
     generatedOnly.add(s);
     const cb = evaluateCenterbridge(resolveCenterbridgeInputs(input.centerbridge, m));
     const i = cb.inputs;
@@ -821,41 +805,56 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       "needs-input": { ink: "B4541A", soft: "FCF0E3", word: "NEEDS INPUT" },
       "not-eligible": { ink: "B4541A", soft: "FCF0E3", word: "NOT ELIGIBLE" },
     };
+    const SLATE = { ink: "5B6B7F", soft: "EEF1F5" };
     const LINE = "C9D1DB";
     const [untrended, stabilized, irr] = cb.tests;
+    // Where each shown value came from: a model cell, the deal form, or nowhere yet.
+    const sourceOf = (k: keyof CenterbridgeInputs) => {
+      const src = i.sources[k];
+      if (src?.from === "model") return `Model · ${src.detail?.split(" (")[0] ?? "workbook"}`;
+      if (src?.from === "manual") return "Entered on deal";
+      return "Blank · enter on IC Deck page";
+    };
 
     // Banner and takeaway.
     const tone = TONE[cb.banner.tone];
     s.rect({ x: 0.33, y: 1.42, w: 9.4, h: 0.44 }, tone.soft);
     s.rect({ x: 0.33, y: 1.42, w: 0.07, h: 0.44 }, tone.ink);
-    s.text(cb.banner.text, { x: 0.47, y: 1.42, w: 6.2, h: 0.44 }, { size: cb.banner.text.length > 70 ? 11 : 13, bold: true, color: tone.ink, anchor: "ctr" });
+    s.text([{ runs: [{ text: cb.banner.text, bold: true, size: 14 }, ...(cb.banner.detail ? [{ text: `   ${cb.banner.detail}`, size: 9 }] : [])] }],
+      { x: 0.47, y: 1.42, w: 6.3, h: 0.44 }, { size: 14, color: tone.ink, anchor: "ctr" });
     const profile = [
       i.marketType ? `${i.marketType === "growth" ? "Growth" : "Existing"} market` : "Market type: —",
       i.dealType ? (i.dealType === "lease-up" ? "Lease-up" : "Single-user") : "Deal type: —",
       ...(i.dealType !== "lease-up" && i.waltMonths != null ? [`WALT ${Number.isInteger(i.waltMonths) ? i.waltMonths : i.waltMonths.toFixed(1)} mo${i.sources.waltMonths?.from === "model" ? " (model)" : ""}`] : []),
     ].join("  ·  ");
-    s.text(profile, { x: 6.7, y: 1.42, w: 2.98, h: 0.44 }, { size: 9, color: MUTED, align: "r", anchor: "ctr" });
-    if (cb.takeaway) s.text([{ runs: [{ text: cb.takeaway, italic: true }] }], { x: 0.33, y: 1.9, w: 9.4, h: 0.36 }, { size: 10, color: NAVY, anchor: "ctr" });
+    s.text(profile, { x: 6.75, y: 1.42, w: 2.93, h: 0.44 }, { size: 9, color: MUTED, align: "r", anchor: "ctr" });
+    if (cb.takeaway) s.text([{ runs: [{ text: cb.takeaway, italic: true }] }], { x: 0.33, y: 1.9, w: 9.4, h: 0.4 }, { size: 10, color: NAVY, anchor: "ctr" });
 
-    // KPI cards.
-    const cards: Array<{ label: string; t: typeof untrended; value: number | null; fromModel: boolean }> = [
-      { label: "UNTRENDED YIELD ON COST", t: untrended, value: i.untrendedYoc, fromModel: untrended.fromModel },
-      { label: "STABILIZED YIELD ON COST", t: stabilized, value: i.stabilizedYoc, fromModel: stabilized.fromModel },
-      { label: "UNLEVERED IRR", t: irr, value: i.unleveredIrr, fromModel: irr.fromModel },
+    // KPI cards: the three tests, then going-in yield in neutral slate (not tested).
+    const cards = [
+      { label: "UNTRENDED YIELD ON COST", sub: `Basis: ${cb.basis.label}`, t: untrended, value: i.untrendedYoc, key: "untrendedYoc" as const },
+      { label: "STABILIZED YIELD ON COST", sub: i.dealType === "lease-up" ? "Lease-up" : "Exit-year NOI / all-in cost", t: stabilized, value: i.stabilizedYoc, key: "stabilizedYoc" as const },
+      { label: "UNLEVERED IRR", sub: "Not the levered headline IRR", t: irr, value: i.unleveredIrr, key: "unleveredIrr" as const },
     ];
-    const gap = 0.25, cardW = (9.4 - gap * (cards.length - 1)) / cards.length, cardY = 2.34, cardH = 1.36;
-    cards.forEach((c, n) => {
-      const x = 0.33 + n * (cardW + gap), t = TONE[c.t.status];
+    const gap = 0.25, cardW = (9.4 - gap * cards.length) / (cards.length + 1), cardY = 2.36, cardH = 1.46;
+    const card = (n: number, ink: string, soft: string, label: string, sub: string, value: number | null, target: string, word: string, src: string) => {
+      const x = 0.33 + n * (cardW + gap);
       s.rect({ x, y: cardY, w: cardW, h: cardH }, "FFFFFF", LINE);
-      s.rect({ x, y: cardY, w: cardW, h: 0.06 }, t.ink);
-      s.text(c.label, { x: x + 0.08, y: cardY + 0.1, w: cardW - 0.16, h: 0.24 }, { size: 8, bold: true, color: MUTED });
-      s.text(pct(c.value), { x: x + 0.08, y: cardY + 0.34, w: cardW - 0.16, h: 0.46 }, { size: 24, bold: true, color: NAVY, anchor: "ctr" });
-      s.text(`Target ${c.t.target != null ? `≥ ${pct(c.t.target)}` : c.t.targetText || "—"}${c.t.varianceBps != null ? `   ${fmtBps(c.t.varianceBps)}` : ""}`,
-        { x: x + 0.08, y: cardY + 0.8, w: cardW - 0.16, h: 0.22 }, { size: 9, color: MUTED });
-      s.rect({ x: x + 0.12, y: cardY + 1.06, w: 1.05, h: 0.22 }, t.soft);
-      s.text(t.word, { x: x + 0.12, y: cardY + 1.06, w: 1.05, h: 0.22 }, { size: 8, bold: true, color: t.ink, align: "ctr", anchor: "ctr", compact: true });
-      if (c.fromModel) s.text([{ runs: [{ text: "from model", italic: true }] }], { x: x + 1.2, y: cardY + 1.06, w: cardW - 1.28, h: 0.22 }, { size: 8, color: MUTED, align: "r", anchor: "ctr", compact: true });
+      s.rect({ x, y: cardY, w: cardW, h: 0.06 }, ink);
+      s.text(label, { x: x + 0.06, y: cardY + 0.09, w: cardW - 0.12, h: 0.2 }, { size: 7.5, bold: true, color: MUTED, compact: true, autofit: false });
+      s.text([{ runs: [{ text: sub, italic: true }] }], { x: x + 0.06, y: cardY + 0.29, w: cardW - 0.12, h: 0.17 }, { size: 6.5, color: MUTED, compact: true, autofit: false });
+      s.text(pct(value), { x: x + 0.06, y: cardY + 0.45, w: cardW - 0.12, h: 0.4 }, { size: 20, bold: true, color: NAVY, anchor: "ctr", compact: true });
+      s.text(target, { x: x + 0.06, y: cardY + 0.86, w: cardW - 0.12, h: 0.18 }, { size: 8, color: MUTED, compact: true, autofit: false });
+      s.rect({ x: x + 0.06, y: cardY + 1.06, w: 0.92, h: 0.2 }, soft);
+      s.text(word, { x: x + 0.06, y: cardY + 1.06, w: 0.92, h: 0.2 }, { size: 7.5, bold: true, color: ink, align: "ctr", anchor: "ctr", compact: true });
+      s.text(src, { x: x + 0.06, y: cardY + 1.27, w: cardW - 0.12, h: 0.16 }, { size: 6.5, color: MUTED, compact: true, autofit: false });
+    };
+    cards.forEach((c, n) => {
+      const t = TONE[c.t.status];
+      card(n, t.ink, t.soft, c.label, c.sub, c.value,
+        `Target ${c.t.target != null ? `≥ ${pct(c.t.target)}` : c.t.targetText || "—"}${c.t.varianceBps != null ? `  ${fmtBps(c.t.varianceBps)}` : ""}`, t.word, sourceOf(c.key));
     });
+    card(cards.length, SLATE.ink, SLATE.soft, "GOING-IN YIELD", "In-place NOI / purchase price", cb.goingIn.value, "No target · not counted", "INFO", sourceOf("goingInYield"));
 
     // Flag grid: one row per test.
     const cols = [
@@ -866,20 +865,22 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       { h: "Variance", x: 7.38, w: 0.95, a: "r" as const },
       { h: "Status", x: 8.33, w: 1.4, a: "ctr" as const },
     ];
-    const gridY = 3.86, headH = 0.28, rowH = 0.62;
+    const gridY = 3.94, headH = 0.27, rowH = 0.62;
     s.rect({ x: 0.33, y: gridY, w: 9.4, h: headH }, NAVY);
     for (const c of cols) s.text(c.h, { x: c.x, y: gridY, w: c.w, h: headH }, { size: 9, bold: true, color: "FFFFFF", align: c.a, anchor: "ctr" });
     const dealValue = [i.untrendedYoc, i.stabilizedYoc, i.unleveredIrr];
+    const keys = ["untrendedYoc", "stabilizedYoc", "unleveredIrr"] as const;
     cb.tests.forEach((t, r) => {
       const y = gridY + headH + r * rowH, tn = TONE[t.status];
       s.rect({ x: 0.33, y, w: 9.4, h: rowH }, r % 2 ? "F1F3F6" : "FFFFFF");
       s.rect({ x: 0.33, y: y + rowH - 0.01, w: 9.4, h: 0.01 }, LINE);
       s.text(t.label, { x: cols[0].x, y, w: cols[0].w, h: rowH }, { size: 10, bold: true, color: INK, anchor: "ctr" });
-      s.text([{ runs: [{ text: t.criterion, size: 8, color: INK }] }, ...(t.note ? [{ runs: [{ text: t.note, size: 7.5, italic: true, color: tn.ink }] }] : [])],
-        { x: cols[1].x, y, w: cols[1].w, h: rowH }, { size: 8, anchor: "ctr", compact: true });
+      const criterion = t.key === "untrended" ? `${t.criterion} · Basis: ${cb.basis.label}` : t.criterion;
+      s.text([{ runs: [{ text: criterion, size: 7.5, color: INK }] }, ...(t.note ? [{ runs: [{ text: t.note, size: 7, italic: true, color: /Not eligible/.test(t.note) ? tn.ink : MUTED }] }] : [])],
+        { x: cols[1].x, y, w: cols[1].w, h: rowH }, { size: 7.5, anchor: "ctr", compact: true });
       s.text(t.target != null ? `≥ ${pct(t.target)}` : t.targetText || "—", { x: cols[2].x, y, w: cols[2].w, h: rowH }, { size: 9.5, color: INK, align: "r", anchor: "ctr" });
-      const fromModel = t.fromModel;
-      s.text([{ runs: [{ text: pct(dealValue[r]), bold: true }], align: "r" }, ...(fromModel ? [{ runs: [{ text: "from model", italic: true, size: 7, color: MUTED }], align: "r" as const }] : [])],
+      const src = i.sources[keys[r]];
+      s.text([{ runs: [{ text: pct(dealValue[r]), bold: true }], align: "r" }, ...(src?.from === "model" ? [{ runs: [{ text: src.detail?.split(" (")[0] ?? "model", italic: true, size: 6.5, color: MUTED }], align: "r" as const }] : [])],
         { x: cols[3].x, y, w: cols[3].w, h: rowH }, { size: 9.5, color: INK, anchor: "ctr", compact: true });
       s.text(t.varianceBps != null ? fmtBps(t.varianceBps) : "—", { x: cols[4].x, y, w: cols[4].w, h: rowH },
         { size: 9.5, color: t.varianceBps == null ? MUTED : t.varianceBps >= 0 ? TONE.pass.ink : TONE.fail.ink, align: "r", anchor: "ctr" });
@@ -888,64 +889,81 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     });
 
     // Sources.
-    const footY = gridY + headH + cb.tests.length * rowH + 0.1;
+    const footY = gridY + headH + cb.tests.length * rowH + 0.08;
     s.rect({ x: 0.33, y: footY, w: 9.4, h: 0.01 }, LINE);
-    s.text(`Market type and deal type are set on the deal. Yields on cost, unlevered IRR and WALT are from the model (Pro Forma MTM Cap Rate vs. All-in Cost; ES Summary Return on Cost at Exit; Pro Forma Unlevered IRR; Rent Roll WALT from closing) unless overridden on the IC Deck page. Single-user deals need WALT at closing above ${CB_TARGETS.minWaltMonths} months.`,
-      { x: 0.33, y: footY + 0.03, w: 8.8, h: 0.42 }, { size: 7.5, color: MUTED });
+    s.text(`This deal only. Market type and deal type are set on the deal; yields on cost, unlevered IRR, going-in yield and WALT come from the model cells shown unless overridden on the IC Deck page. Single-user deals need WALT at closing above ${CB_TARGETS.minWaltMonths} months. Going-in yield is shown for reference only.`,
+      { x: 0.33, y: footY + 0.03, w: 9.4, h: 0.4 }, { size: 7.5, color: MUTED });
 
     s.notes.push(
       "Centerbridge returns test for this deal only. A value typed on the IC Deck page always overrides the model.",
-      i.sources.unleveredIrr?.from === "model" ? `Unlevered IRR ${pct(i.unleveredIrr)} is from the model: Pro Forma returns block, IRR row, Unlevered column (E8 in the Dalfen template). ${source}` : `Unlevered IRR ${pct(i.unleveredIrr)}: ${i.sources.unleveredIrr ? "entered on the deal" : "not entered and not found in the model"}.`,
-      i.dealType === "lease-up" ? "Lease-up deal: WALT is not used." : i.sources.waltMonths?.from === "model" ? `WALT at closing ${i.waltMonths} months is from the model: Rent Roll Total row, "Remaining Term (mo.)" column (K18 in the template), which is SF-weighted years from the Year 0 closing date ('Pro Forma'!K10), x12.` : `WALT at closing: ${i.waltMonths != null ? `${i.waltMonths} months, entered on the deal` : "not entered and not found in the model"}.`,
-      i.sources.untrendedYoc?.from === "model" ? `Untrended YoC ${pct(i.untrendedYoc)} is from the model: Pro Forma "MTM Cap Rate vs. All-in Cost" (C80 in the template), market rent at closing over all-in cost, no growth.` : `Untrended YoC ${pct(i.untrendedYoc)}: ${i.sources.untrendedYoc ? "entered on the deal" : "not entered and not found in the model"}.`,
-      i.sources.stabilizedYoc?.from === "model" ? `Stabilized YoC ${pct(i.stabilizedYoc)} is from the model: ES Summary "Return on Cost at Exit" (= Pro Forma C81 "Yield on Cost at Exit"), exit-year NOI over all-in cost (trended).` : `Stabilized YoC ${pct(i.stabilizedYoc)}: ${i.sources.stabilizedYoc ? "entered on the deal" : "not entered and not found in the model"}.`,
-      "Market type and deal type are entered on the deal.",
+      `Untrended yield on cost basis: ${cb.basis.label} (UNTRENDED_BASIS in lib/ic-deck/centerbridge.ts).`,
+      ...(Object.keys(CB_INPUT_LABELS) as Array<keyof CenterbridgeInputs>).map((k) => {
+        const src = i.sources[k];
+        const v = i[k];
+        const shown = typeof v === "number" ? (k === "waltMonths" ? `${v} months` : pct(v)) : v ?? "—";
+        return `${CB_INPUT_LABELS[k]}: ${shown} — ${src?.from === "model" ? `from the model, ${src.detail}. ${source}` : src?.from === "manual" ? "entered on the deal" : "blank"}.`;
+      }),
     );
   }
 
   // ---- assemble ---------------------------------------------------------
+  // A deck shorter than CENTERBRIDGE_SLIDE still gets the test, last.
+  if (!centerbridgeDrawn) { centerbridgeDrawn = true; renderCenterbridge(); }
   zip.file("ppt/slideLayouts/slideLayout2.xml", zip.file("ppt/slideLayouts/slideLayout2.xml")!.asText().replace(/\{\{PROPERTY\}\}/g, property.replace(/&/g, "&amp;").replace(/</g, "&lt;")));
   let types = zip.file("[Content_Types].xml")!.asText();
   for (const [ext, mime] of [["png", "image/png"], ["jpeg", "image/jpeg"]]) {
     if (!types.includes(`Extension="${ext}"`)) types = types.replace("</Types>", `<Default Extension="${ext}" ContentType="${mime}"/></Types>`);
   }
+  // Source-deck exhibits are kept by role: snapshot them before any slide part
+  // is overwritten, since our slide N is generally not the source's slide N.
+  const sourceSlides = new Map<number, { xml: string; rels: string }>();
+  const sourceRoles = input.reference ? referenceRoles(zip) : {};
+  if (input.reference) {
+    for (const n of Object.values(sourceRoles)) {
+      const xml = zip.file(`ppt/slides/slide${n}.xml`)?.asText(), rels = zip.file(`ppt/slides/_rels/slide${n}.xml.rels`)?.asText();
+      if (xml && rels) sourceSlides.set(n, { xml, rels });
+    }
+  }
+  // Slide parts beyond this deck's length (from the template or source deck) are removed.
+  for (const name of Object.keys(zip.files)) {
+    const hit = /^ppt\/(slides|notesSlides)\/(?:_rels\/)?(?:slide|notesSlide)(\d+)\.xml(?:\.rels)?$/.exec(name);
+    if (hit && Number(hit[2]) > slides.length) {
+      zip.remove(name);
+      types = types.replace(new RegExp(`<Override PartName="/${name.replace(/\./g, "\\.")}"[^>]*/>`), "");
+    }
+  }
   for (const s of slides) {
-    if (input.reference && REFERENCE_EXHIBIT_SLIDES.includes(s.number) && !generatedOnly.has(s)) {
-      // Keep the entire original package: pictures, crops, groups, tables,
+    const retained = input.reference && !generatedOnly.has(s) ? sourceSlides.get(sourceRoles[s.role] ?? -1) : undefined;
+    if (retained && input.reference) {
+      // Keep the entire original slide: pictures, crops, groups, tables,
       // embedded workbooks and fonts remain intact and editable.
       s.notes = [`Source exhibit retained from ${input.reference.name}. Same-property source snapshot; review dates, tenant information, survey coverage and budget before circulating.`];
-      zip.file(`ppt/notesSlides/notesSlide${s.number}.xml`, s.notesXml());
-      const path = `ppt/slides/_rels/slide${s.number}.xml.rels`;
-      let rel = zip.file(path)!.asText();
+      zip.file(`ppt/slides/slide${s.number}.xml`, retained.xml);
       const note = /<Relationship\b[^>]*Type="[^"]*\/notesSlide"[^>]*\/>/;
       const link = `<Relationship Id="rIdSourceNotes" Type="${R_NS}/notesSlide" Target="../notesSlides/notesSlide${s.number}.xml"/>`;
-      rel = note.test(rel) ? rel.replace(note, link) : rel.replace("</Relationships>", link + "</Relationships>");
-      zip.file(path, rel);
-      zip.file(`ppt/notesSlides/_rels/notesSlide${s.number}.xml.rels`, `<Relationships xmlns="${REL_NS}"><Relationship Id="rId1" Type="${R_NS}/slide" Target="../slides/slide${s.number}.xml"/></Relationships>`);
-      const part = `/ppt/notesSlides/notesSlide${s.number}.xml`;
-      if (!types.includes(`PartName="${part}"`)) types = types.replace("</Types>", `<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/></Types>`);
-      continue;
+      zip.file(`ppt/slides/_rels/slide${s.number}.xml.rels`, note.test(retained.rels) ? retained.rels.replace(note, link) : retained.rels.replace("</Relationships>", link + "</Relationships>"));
+    } else {
+      zip.file(`ppt/slides/slide${s.number}.xml`, s.xml());
+      const rels = [`<Relationship Id="rId1" Type="${R_NS}/slideLayout" Target="../slideLayouts/slideLayout${s.number === 1 ? 1 : 2}.xml"/>`, `<Relationship Id="rIdNotes" Type="${R_NS}/notesSlide" Target="../notesSlides/notesSlide${s.number}.xml"/>`];
+      s.pictures.forEach((p, i) => {
+        const name = `ic-${s.number}-${i + 1}.${p.ext}`;
+        zip.file(`ppt/media/${name}`, p.bytes);
+        rels.push(`<Relationship Id="${p.rid}" Type="${R_NS}/image" Target="../media/${name}"/>`);
+      });
+      zip.file(`ppt/slides/_rels/slide${s.number}.xml.rels`, `<Relationships xmlns="${REL_NS}">${rels.join("")}</Relationships>`);
     }
-    zip.file(`ppt/slides/slide${s.number}.xml`, s.xml());
-    const rels = [`<Relationship Id="rId1" Type="${R_NS}/slideLayout" Target="../slideLayouts/slideLayout${s.number === 1 ? 1 : 2}.xml"/>`, `<Relationship Id="rIdNotes" Type="${R_NS}/notesSlide" Target="../notesSlides/notesSlide${s.number}.xml"/>`];
-    s.pictures.forEach((p, i) => {
-      const name = `ic-${s.number}-${i + 1}.${p.ext}`;
-      zip.file(`ppt/media/${name}`, p.bytes);
-      rels.push(`<Relationship Id="${p.rid}" Type="${R_NS}/image" Target="../media/${name}"/>`);
-    });
-    zip.file(`ppt/slides/_rels/slide${s.number}.xml.rels`, `<Relationships xmlns="${REL_NS}">${rels.join("")}</Relationships>`);
     zip.file(`ppt/notesSlides/notesSlide${s.number}.xml`, s.notesXml());
     zip.file(`ppt/notesSlides/_rels/notesSlide${s.number}.xml.rels`, `<Relationships xmlns="${REL_NS}"><Relationship Id="rId1" Type="${R_NS}/slide" Target="../slides/slide${s.number}.xml"/></Relationships>`);
     for (const [part, kind] of [[`/ppt/slides/slide${s.number}.xml`, "slide"], [`/ppt/notesSlides/notesSlide${s.number}.xml`, "notesSlide"]]) {
       if (!types.includes(`PartName="${part}"`)) types = types.replace("</Types>", `<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.${kind}+xml"/></Types>`);
     }
   }
-  if (slides.length !== 25) throw new Error(`Deck has ${slides.length} slides; expected 25.`);
+  if (slides[CENTERBRIDGE_SLIDE - 1]?.role !== "centerbridge" && slides.at(-1)?.role !== "centerbridge") throw new Error(`The Centerbridge test is not at slide ${CENTERBRIDGE_SLIDE}.`);
   const ids = slides.map(s => `<p:sldId id="${256 + s.number}" r:id="rIdDeckSlide${s.number}"/>`).join("");
   zip.file("ppt/presentation.xml", zip.file("ppt/presentation.xml")!.asText().replace(/<p:sldIdLst>[\s\S]*?<\/p:sldIdLst>/, `<p:sldIdLst>${ids}</p:sldIdLst>`));
   const deckRels = zip.file("ppt/_rels/presentation.xml.rels")!.asText().replace(/<Relationship\b[^>]*Type="[^"]*\/slide"[^>]*\/>/g, "");
   zip.file("ppt/_rels/presentation.xml.rels", deckRels.replace("</Relationships>", slides.map(s => `<Relationship Id="rIdDeckSlide${s.number}" Type="${R_NS}/slide" Target="slides/slide${s.number}.xml"/>`).join("") + "</Relationships>"));
   zip.file("[Content_Types].xml", types);
-  if (zip.file("docProps/app.xml")) zip.file("docProps/app.xml", zip.file("docProps/app.xml")!.asText().replace(/<Slides>\d+<\/Slides>/, "<Slides>24</Slides>"));
+  if (zip.file("docProps/app.xml")) zip.file("docProps/app.xml", zip.file("docProps/app.xml")!.asText().replace(/<Slides>\d+<\/Slides>/, `<Slides>${slides.length}</Slides>`));
   return zip.generate({ type: "nodebuffer", compression: "DEFLATE" });
 }

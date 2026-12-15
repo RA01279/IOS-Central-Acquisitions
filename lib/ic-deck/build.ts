@@ -5,6 +5,7 @@
 // the IC narrative agent's draft and any retained source exhibits. Shared by
 // the deck panel's API route and the automatic build on model upload.
 
+import PizZip from "pizzip";
 import { getServiceClient } from "@/lib/supabase";
 import { STAGE_LABELS } from "@/lib/deals";
 import { COMP_POLICY, scoreComps, unitValue, directBuildingRent, isUsableForDistance, haversineMiles } from "@/lib/comps/match";
@@ -70,7 +71,7 @@ const sized = (w: number, h: number) => (w >= h ? `640x${Math.round((640 * h) / 
 // Static Maps labels are one character: 1-9, then A-Z.
 const label = (n: number) => (n <= 9 ? String(n) : String.fromCharCode(55 + n));
 
-export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buffer; name: string; warnings: string[]; exhibits: { photos: number; alternateMonths: number | null } }> {
+export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buffer; name: string; warnings: string[]; slides: number; exhibits: { photos: number; alternateMonths: number | null } }> {
   let model;
   let savedVersion: number | null = null;
   try {
@@ -283,7 +284,8 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   });
   const name = `${(prop?.address ?? "Deal").replace(/[^\w .-]+/g, "").trim()} - IC Exec Summary (draft).pptx`;
   const photoCount = [photos.cover, photos.coverLeft, photos.coverRight, photos.tenantLogo].filter(Boolean).length + photos.site.length + photos.tenant.length;
-  return { buffer: Buffer.from(buffer), name, warnings: model.warnings, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
+  const slides = Object.keys(new PizZip(buffer).files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
+  return { buffer: Buffer.from(buffer), name, warnings: model.warnings, slides, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
 }
 
 /** The deal's saved Centerbridge returns test inputs; null if none or not readable. */
