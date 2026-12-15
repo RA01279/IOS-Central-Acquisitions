@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
-import { zoningState, type IcDeckFormInputs } from "./form-inputs";
+import { zoningState, ddBudget, DALFEN_SHARE, PARTNER_SHARE, PARTNER_NAME, type IcDeckFormInputs } from "./form-inputs";
 import type { TaxSummary } from "../property-taxes/summary";
 import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
 import { referenceRoles, validateReference, referenceBudget } from "./reference";
@@ -176,6 +176,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   const holdLabel = holdMo == null ? "Hold —" : holdMo >= 60 && holdMo % 12 === 0 ? `${holdMo / 12}-Yr Hold` : `${holdMo}-Mo Hold`;
   const holdTag = `${holdLabel}; ${pct(m.yields.exitCap, 2)} exit`;
   const missing = input.report?.missing ?? [];
+  const loiDeposit = deal.loi.depositAmount ? Number(String(deal.loi.depositAmount).replace(/[$,\s]/g, "")) || null : null;
+  const dd = ddBudget(input.form, loiDeposit);
+  missing.push(...dd.problems.map((p) => "Pursuit / DD budget: " + p));
   const source = `Model: ${m.source.fileName}${m.source.modelDate ? ` (as of ${date(m.source.modelDate)})` : ""}`;
   const footer = `DRAFT for IC review · Built ${date(input.preparedOn.toISOString())}${m.source.modelDate ? ` · Model as of ${date(m.source.modelDate)}` : ""} · Sources in slide notes`;
   const slides: SlideBuilder[] = [];
@@ -803,35 +806,52 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 22. Pursuit terms ----------------------------------------------------
   {
+    // Pursuit terms: model price, Hopper's recorded price, the deal form's deposits
+    // and diligence budget (LOI deposit as fallback), each split Dalfen / partner.
     const s = slide("Pursuit Terms", "pursuit");
     const recorded = deal.contractPrice ?? deal.lastOffer?.price ?? null;
-    const rows: string[][] = [
+    const terms = [
       ["Purchase price (model)", usd(price)],
       ...(recorded !== null ? [[deal.contractPrice ? "Contract price (Hopper)" : "Latest offer (Hopper)", usd(recorded)]] : []),
-      ["Deposit", deal.loi.depositAmount ? (/^\$/.test(deal.loi.depositAmount) ? deal.loi.depositAmount : "$" + deal.loi.depositAmount) : "—"],
       ["Due diligence period", deal.loi.ddDays ? `${deal.loi.ddDays} days` : "—"],
       ["Closing period", deal.loi.closingDays ? `${deal.loi.closingDays} days after DD` : "—"],
       ["Estimated DD expiration", date(deal.ddEndOn)],
       ["Estimated closing", date(deal.closingOn ?? m.dates.acquisition)],
-      ...(sourceBudget?.total != null ? [["Diligence budget (source snapshot)", usd(sourceBudget.total)]] : []),
     ];
-    s.table(["Pursuit Terms", ""], rows, { x: 2.25, y: 1.8, w: 5.5, h: 3 }, { size: 11, widths: [2.6, 2], align: ["l", "r"], rowHeight: 0.36 });
-    if (recorded !== null && price !== null && Math.abs(recorded - price) > 1) {
-      s.text([{ runs: [{ text: `The model is at ${usd(price)}; Hopper records ${usd(recorded)}. Confirm which price IC is approving.`, color: "B4541A", bold: true }] }], { x: 2.25, y: 4.95, w: 5.5, h: 0.5 }, { size: 10 });
-    }
-    const budgetCheck = m.warnings.find(w => /retained budget uses/i.test(w));
-    if (budgetCheck) s.text(budgetCheck, { x: 2.25, y: 5.65, w: 5.5, h: 0.9 }, { size: 10, color: "B4541A", bold: true });
-    s.notes.push("Model price from ES Summary; deposit and periods from the deal's last saved LOI terms; dates from the deal record.");
+    const y = s.table(["Pursuit Terms", ""], terms, { x: 1.5, y: 1.6, w: 7, h: 0.32 * (terms.length + 1) }, { size: 11, widths: [3.6, 3.4], align: ["l", "r"], rowHeight: 0.32 });
+    const money = (v: number | null) => (v == null ? "—" : usd(v));
+    const splitRows = [...dd.deposits, dd.depositTotal, { ...dd.total, label: "Due diligence budget" }]
+      .map((r) => [r.label, money(r.total), money(r.dalfen), money(r.partner)]);
+    s.table(["Capital at risk", "Total", `Dalfen (${pct(DALFEN_SHARE, 0)})`, `${PARTNER_NAME} (${pct(PARTNER_SHARE, 0)})`], splitRows,
+      { x: 1.5, y: y + 0.3, w: 7, h: 0.32 * (splitRows.length + 1) }, { size: 11, widths: [2.8, 1.4, 1.4, 1.4], align: ["l", "r", "r", "r"], emphasis: [dd.deposits.length], rowHeight: 0.32 });
+    const flags = [
+      ...(recorded !== null && price !== null && Math.abs(recorded - price) > 1 ? [`The model is at ${usd(price)}; Hopper records ${usd(recorded)}. Confirm which price IC is approving.`] : []),
+      ...dd.problems,
+      ...m.warnings.filter((w) => /retained budget uses/i.test(w)),
+    ];
+    if (flags.length) s.text(flags.map((t): Para => ({ runs: [{ text: t, color: "B4541A", bold: true }], bullet: true })), { x: 1.5, y: 5.6, w: 7, h: 1.2 }, { size: 9.5 });
+    s.notes.push("Model price: Assumptions purchase price. DD and closing periods: the deal's last saved LOI terms. Dates: the deal record.",
+      `Deposits: ${dd.depositSource ?? "none entered"}. DD budget: IC Deck page (deal form). Split: Dalfen ${pct(DALFEN_SHARE, 0)} / ${PARTNER_NAME} ${pct(PARTNER_SHARE, 0)} on every row.`);
   }
 
-  // 23. DD budget ----------------------------------------------------------
+  // DD budget: quoted lines from the deal form, contingency as the plug to the total.
   {
     const s = slide("Due Diligence Budget", "ddBudget");
-    s.table(["Deposits", "Dalfen", "Partner", "Total"], [["Refundable deposit", "", "", deal.loi.depositAmount ? (/^\$/.test(deal.loi.depositAmount) ? deal.loi.depositAmount : "$" + deal.loi.depositAmount) : ""], ["Total", "", "", ""]],
-      { x: 1.5, y: 1.6, w: 7, h: 0.9 }, { size: 10, widths: [2.4, 1, 1, 1], align: ["l", "r", "r", "r"], emphasis: [1], rowHeight: 0.3 });
-    s.table(["Projected Diligence Costs", "Dalfen", "Partner", "Total"], [["Phase I", "", "", ""], ["Zoning", "", "", ""], ["Title search", "", "", ""], ["Legal", "", "", ""], ["Contingency", "", "", ""], ["Total", "", "", ""]],
-      { x: 1.5, y: 2.9, w: 7, h: 2.2 }, { size: 10, widths: [2.4, 1, 1, 1], align: ["l", "r", "r", "r"], emphasis: [5], rowHeight: 0.3 });
-    s.text([OPEN("enter quotes and the partner split; Hopper does not hold diligence budgets")], { x: 1.5, y: 5.2, w: 7, h: 0.4 }, { size: 9 });
+    // Entered budget figures win over a retained source-deck budget slide.
+    if (input.form?.ddBudgetTotal != null || input.form?.ddBudgetLines?.some((l) => l.amount != null)) generatedOnly.add(s);
+    const money = (v: number | null) => (v == null ? "—" : usd(v));
+    const cols = (h: string) => [h, `Dalfen (${pct(DALFEN_SHARE, 0)})`, `${PARTNER_NAME} (${pct(PARTNER_SHARE, 0)})`, "Total"];
+    const row = (r: { label: string; total: number | null; dalfen: number | null; partner: number | null }) => [r.label, money(r.dalfen), money(r.partner), money(r.total)];
+    const depRows = [...dd.deposits, dd.depositTotal].map(row);
+    let y = s.table(cols("Deposits"), depRows, { x: 1.5, y: 1.6, w: 7, h: 0.3 * (depRows.length + 1) }, { size: 10, widths: [2.4, 1.2, 1.4, 1.2], align: ["l", "r", "r", "r"], emphasis: [depRows.length - 1], rowHeight: 0.3 });
+    const costRows = [...dd.lines, dd.total].map(row);
+    y = s.table(cols("Projected Diligence Costs"), costRows, { x: 1.5, y: y + 0.35, w: 7, h: 0.3 * (costRows.length + 1) }, { size: 10, widths: [2.4, 1.2, 1.4, 1.2], align: ["l", "r", "r", "r"], emphasis: [costRows.length - 1], rowHeight: 0.3 });
+    const flags = dd.problems.length ? dd.problems : [];
+    s.text([
+      { runs: [{ text: "Contingency is the plug to the total diligence budget. ", color: MUTED }, { text: `Every row is split Dalfen ${pct(DALFEN_SHARE, 0)} / ${PARTNER_NAME} ${pct(PARTNER_SHARE, 0)}.`, color: MUTED }] },
+      ...flags.map((t): Para => ({ runs: [{ text: t, color: "B4541A", bold: true }], bullet: true })),
+    ], { x: 1.5, y: y + 0.15, w: 7, h: 0.9 }, { size: 9 });
+    s.notes.push(`Deposits: ${dd.depositSource ?? "none entered"}. Diligence lines and total: deal form (IC Deck page).`);
   }
 
   // Centerbridge returns test ---------------------------------------------

@@ -13,6 +13,7 @@ import { attachAlternateHold, extractModel, type ModelSummary } from "@/lib/ic-d
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { validateReference } from "@/lib/ic-deck/reference";
 import IcDeckExhibits from "@/components/IcDeckExhibits";
+import { zoningState, ddBudget, parseFormInputs, DEFAULT_DD_LINES, DALFEN_SHARE, PARTNER_SHARE, PARTNER_NAME, type IcDeckFormInputs } from "@/lib/ic-deck/form-inputs";
 import { evaluateCenterbridge, parseCenterbridgeInputs, resolveCenterbridgeInputs, EMPTY_CENTERBRIDGE, UNTRENDED_BASIS, UNTRENDED_BASIS_LABEL, CENTERBRIDGE_SLIDE, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 
 const pct = (v: number | null, d = 2) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
@@ -35,6 +36,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
   const [progress, setProgress] = useState("");
   const [auto, setAuto] = useState<any>(null);
   const [centerbridge, setCenterbridge] = useState<CenterbridgeInputs | null>(null);
+  const [deckForm, setDeckForm] = useState<IcDeckFormInputs | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -45,6 +47,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
       setReferences(body.references ?? []);
       setAuto(body.auto ?? null);
       setCenterbridge(body.centerbridge ?? null);
+      setDeckForm(body.form ?? null);
       setReferenceId(body.references?.find((ref: { file_name: string }) => ref.file_name.startsWith("IC Source - "))?.id ?? "");
       if (!response.ok) throw new Error(body.error);
       if (body.saved) { setModel(body.saved.model); setSavedVersion(body.saved.version); }
@@ -297,6 +300,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
             )}
           </div>
           <CenterbridgeForm dealId={dealId} model={model} saved={centerbridge} onSaved={setCenterbridge} disabled={building || pendingBuild} />
+          <IcDeckFieldsForm dealId={dealId} saved={deckForm} onSaved={setDeckForm} disabled={building || pendingBuild} />
           <button type="button" onClick={automate} disabled={building || uploading || pendingBuild}>
             {building ? "Building executive summary…" : pendingBuild ? "Researching executive summary…" : "Build executive summary (.pptx)"}
           </button>
@@ -382,6 +386,78 @@ function CenterbridgeForm({ dealId, model, saved, onSaved, disabled }: { dealId:
       )}
       <p role="status" className="hint"><strong>{preview.banner.text}{preview.banner.detail ? ` (${preview.banner.detail})` : ""}.</strong> {preview.takeaway}</p>
       <button type="button" className="secondary" onClick={save} disabled={disabled || saving || !dirty}>{saving ? "Saving…" : "Save Centerbridge inputs"}</button>
+      {message && <p role="status" className="hint">{message}</p>}
+    </div>
+  );
+}
+
+// IC deck form fields (Executive Summary zoning, Pursuit Terms, DD Budget).
+// Zoning prints as confirmed only with status, district or permitted use, and a source.
+type DeckForm = { zStatus: string; zDistrict: string; zText: string; zSource: string; ddTotal: string; initialDeposit: string; additionalDeposit: string; lines: Array<{ label: string; amount: string }> };
+const toDeckForm = (v: IcDeckFormInputs | null): DeckForm => {
+  const d = (n: number | null | undefined) => (n == null ? "" : String(n));
+  const saved = v?.ddBudgetLines ?? [];
+  const lines = saved.length ? saved.map(l => ({ label: l.label, amount: d(l.amount) })) : DEFAULT_DD_LINES.map(label => ({ label, amount: "" }));
+  return { zStatus: v?.zoning?.status ?? "unconfirmed", zDistrict: v?.zoning?.district ?? "", zText: v?.zoning?.text ?? "", zSource: v?.zoning?.source ?? "",
+    ddTotal: d(v?.ddBudgetTotal), initialDeposit: d(v?.initialDeposit), additionalDeposit: d(v?.additionalDeposit), lines };
+};
+const fromDeckForm = (f: DeckForm): IcDeckFormInputs => parseFormInputs({
+  zoning: { status: f.zStatus, district: f.zDistrict, text: f.zText, source: f.zSource },
+  ddBudgetTotal: f.ddTotal, initialDeposit: f.initialDeposit, additionalDeposit: f.additionalDeposit,
+  ddBudgetLines: f.lines.filter(l => l.label.trim()).map(l => ({ label: l.label, amount: l.amount })),
+});
+
+function IcDeckFieldsForm({ dealId, saved, onSaved, disabled }: { dealId: string; saved: IcDeckFormInputs | null; onSaved: (v: IcDeckFormInputs) => void; disabled: boolean }) {
+  const [form, setForm] = useState<DeckForm>(() => toDeckForm(saved));
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  useEffect(() => { setForm(toDeckForm(saved)); }, [saved]);
+  const set = (k: Exclude<keyof DeckForm, "lines">) => (e: { target: { value: string } }) => { setForm(f => ({ ...f, [k]: e.target.value })); setMessage(null); };
+  const setLine = (i: number, k: "label" | "amount") => (e: { target: { value: string } }) => { setForm(f => ({ ...f, lines: f.lines.map((l, j) => j === i ? { ...l, [k]: e.target.value } : l) })); setMessage(null); };
+  const value = fromDeckForm(form);
+  const zoning = zoningState(value.zoning);
+  const budget = ddBudget(value);
+  const contingency = budget.lines[budget.lines.length - 1]?.total;
+  const dirty = JSON.stringify(value) !== JSON.stringify(fromDeckForm(toDeckForm(saved)));
+
+  async function save() {
+    setSaving(true); setMessage(null);
+    try {
+      const r = await fetch(`/api/deals/${dealId}/ic-deck`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ form: value }) });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error ?? "Could not save.");
+      onSaved(body.form); setMessage("Saved. The next build uses these fields.");
+    } catch (error) { setMessage((error as Error).message); } finally { setSaving(false); }
+  }
+
+  return (
+    <div className="panel-inset">
+      <strong>Zoning, deposits and diligence budget</strong>
+      <p className="hint">Zoning prints on the Executive Summary as confirmed only with a district or permitted use and a source; otherwise it reads &quot;Zoning not yet confirmed&quot;. Deposits and every budget line are split Dalfen {Math.round(DALFEN_SHARE * 100)}% / {PARTNER_NAME} {Math.round(PARTNER_SHARE * 100)}%; contingency is the plug to the total.</p>
+      <label>Zoning status
+        <select value={form.zStatus} disabled={disabled} onChange={set("zStatus")}>
+          <option value="unconfirmed">Unconfirmed</option><option value="confirmed">Confirmed</option>
+        </select>
+      </label>
+      <label>Zoning district<input value={form.zDistrict} disabled={disabled} onChange={set("zDistrict")} placeholder="e.g. I-2 Heavy Industrial" /></label>
+      <label>Permitted use (outdoor storage)<input value={form.zText} disabled={disabled} onChange={set("zText")} placeholder="What the code allows for this use" /></label>
+      <label>Zoning source<input value={form.zSource} disabled={disabled} onChange={set("zSource")} placeholder="Zoning letter, code section, planner call (name, date)" /></label>
+      <p className="hint">{zoning.confirmed ? "Prints as confirmed." : `Prints as "Zoning not yet confirmed" (${zoning.why}).`}</p>
+      <label>Initial deposit ($)<input type="number" step="1000" value={form.initialDeposit} disabled={disabled} onChange={set("initialDeposit")} placeholder="Blank uses the LOI deposit" /></label>
+      <label>Additional deposit ($)<input type="number" step="1000" value={form.additionalDeposit} disabled={disabled} onChange={set("additionalDeposit")} /></label>
+      <label>Total diligence budget ($)<input type="number" step="1000" value={form.ddTotal} disabled={disabled} onChange={set("ddTotal")} /></label>
+      {form.lines.map((l, i) => (
+        <div key={i} style={{ display: "flex", gap: 8 }}>
+          <input aria-label="Diligence item" value={l.label} disabled={disabled} onChange={setLine(i, "label")} />
+          <input aria-label={`${l.label || "Item"} amount ($)`} type="number" step="100" value={l.amount} disabled={disabled} onChange={setLine(i, "amount")} placeholder="Quote ($)" />
+        </div>
+      ))}
+      <button type="button" className="secondary" disabled={disabled || form.lines.length >= 12} onClick={() => setForm(f => ({ ...f, lines: [...f.lines, { label: "", amount: "" }] }))}>Add diligence item</button>
+      <p role="status" className="hint">
+        {contingency != null ? `Contingency (plug): $${contingency.toLocaleString("en-US")}. ` : ""}
+        {budget.problems.filter(p => !/deposit/.test(p) || !form.initialDeposit).join(" ")}
+      </p>
+      <button type="button" className="secondary" onClick={save} disabled={disabled || saving || !dirty}>{saving ? "Saving…" : "Save deck fields"}</button>
       {message && <p role="status" className="hint">{message}</p>}
     </div>
   );

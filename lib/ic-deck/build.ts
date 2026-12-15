@@ -13,6 +13,7 @@ import { loadCompEvidence, subjectOf } from "@/lib/comps/evidence";
 import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/ic-deck/model";
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
 import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
+import { parseFormInputs, mergeFormInputs, type IcDeckFormInputs } from "@/lib/ic-deck/form-inputs";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
 import { parseCenterbridgeInputs, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 import type { Picture } from "@/lib/ic-deck/pptx-kit";
@@ -264,6 +265,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   // Centerbridge returns test inputs. Read on their own so a database without
   // the column yet still builds the deck (the slide then shows Needs Input).
   const centerbridge = await loadCenterbridgeInputs(input.dealId);
+  const form = await loadIcDeckForm(input.dealId);
 
   const report = { missing: [] as string[] };
   const buffer = renderIcDeck({
@@ -276,7 +278,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       lastOffer: offers[0] ? { price: Number(offers[0].price), date: String(offers[0].offered_at).slice(0, 10) } : null,
       ddEndOn: deal.dd_end_on ?? null, closingOn: deal.closing_on ?? null, loi,
     },
-    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes, centerbridge,
+    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes, centerbridge, form,
     site: {
       parcel: parcel ? { acres: parcel.acres, parcelCount: parcel.parcelCount, dealAcres: parcel.dealAcres, matchesDeal: parcel.matchesDeal, owner: parcel.owner, source: parcel.source } : null,
       canvas: canvas && canvasView ? { ...canvas, view: canvasView, legends: { occupancy: OCCUPANCY_COLORS, tenantUse: tenantColors(canvas.tenantUse.map((r) => r.label)), owner: OWNER_COLORS } } : null,
@@ -305,6 +307,24 @@ export async function saveCenterbridgeInputs(dealId: string, value: unknown): Pr
   if (error) throw new BuildError(500, /centerbridge_inputs/.test(error.message) ? "Centerbridge inputs can't be saved until the database migration is applied." : error.message);
   if (!data) throw new BuildError(404, "Deal not found");
   return inputs;
+}
+
+/** The deal's saved IC deck form fields (zoning, DD budget, deposits); null if none or not readable. */
+export async function loadIcDeckForm(dealId: string): Promise<IcDeckFormInputs | null> {
+  try {
+    const { data, error } = await getServiceClient().from("deals").select("ic_deck_inputs").eq("id", dealId).maybeSingle();
+    if (error || !data?.ic_deck_inputs) return null;
+    return parseFormInputs(data.ic_deck_inputs);
+  } catch { return null; }
+}
+
+/** Merge and save the deal's IC deck form fields. */
+export async function saveIcDeckForm(dealId: string, patch: unknown): Promise<IcDeckFormInputs> {
+  const value = mergeFormInputs(await loadIcDeckForm(dealId), patch);
+  const { data, error } = await getServiceClient().from("deals").update({ ic_deck_inputs: value }).eq("id", dealId).select("id").maybeSingle();
+  if (error) throw new BuildError(500, /ic_deck_inputs/.test(error.message) ? "IC deck fields can't be saved until the database migration (ic_deck_inputs) is applied." : error.message);
+  if (!data) throw new BuildError(404, "Deal not found");
+  return value;
 }
 
 /** Store a built deck in the deal's Documents. */
