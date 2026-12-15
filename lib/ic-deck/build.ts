@@ -13,7 +13,7 @@ import { loadCompEvidence, subjectOf } from "@/lib/comps/evidence";
 import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/ic-deck/model";
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
 import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
-import { parseFormInputs, mergeFormInputs, type IcDeckFormInputs } from "@/lib/ic-deck/form-inputs";
+import { parseFormInputs, mergeFormInputs, type IcDeckFormInputs } from "./form-inputs";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
 import { parseCenterbridgeInputs, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
 import type { Picture } from "@/lib/ic-deck/pptx-kit";

@@ -320,7 +320,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const cb = evaluateCenterbridge(resolveCenterbridgeInputs(input.centerbridge, m));
     const cbMiss = (t: (typeof cb.tests)[number]) => t.status === "not-eligible"
       ? `${t.label} not eligible (single-user WALT ≤ 18 mo)`
-      : `${t.label} ${pct(t.deal, 2)} vs. ${t.target != null ? pct(t.target, 2) : t.targetText} (${fmtBps(t.varianceBps)}${t.dealLevel === "pass" ? ", fails on Footnote 1" : ""})`;
+      : `${t.label} ${pct(t.deal, 2)} vs. ${t.target != null ? pct(t.target, 2) : t.targetText} (${fmtBps(t.varianceBps)})`;
     const cbPara: Para = cb.banner.tone === "pass"
       ? { runs: [{ text: "Meets all Centerbridge criteria", size: 9, bold: true, color: "1E7B4A" }, { text: `: ${cb.tests.map((t) => `${t.label} ${pct(t.deal, 2)} (${fmtBps(t.varianceBps)})`).join("; ")}.`, size: 9 }], bullet: true, spaceAfter: 2 }
       : { runs: [{ text: cb.banner.text, size: 9, bold: true, color: cb.banner.tone === "fail" ? "B42318" : AMBER },
