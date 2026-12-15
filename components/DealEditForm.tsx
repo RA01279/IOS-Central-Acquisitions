@@ -93,12 +93,10 @@ export default function DealEditForm({
           contractPrice: form.get("contractPrice"),
           closedPrice: form.get("closedPrice"),
           assignedAnalyst: form.get("assignedAnalyst"),
-          // Only these five; IRR and WALT overrides from the IC Deck page are kept.
+          // Only these three; the model-backed overrides (yields on cost, IRR, WALT) set on the IC Deck page are kept.
           centerbridge: {
             marketType: form.get("cbMarketType") || null,
             dealType: form.get("cbDealType") || null,
-            untrendedYoc: pctOut(form.get("cbUntrendedYoc")),
-            stabilizedYoc: pctOut(form.get("cbStabilizedYoc")),
             marketProFormaYield: pctOut(form.get("cbMarketProFormaYield")),
           },
         }),
@@ -259,7 +257,7 @@ export default function DealEditForm({
       </div>
       <fieldset>
         <legend>Centerbridge returns test</legend>
-        <p className="hint">Fills the exec summary’s Centerbridge slide. Unlevered IRR and WALT come from the model (override them on the IC Deck page).</p>
+        <p className="hint">Fills the exec summary’s Centerbridge slide. Untrended and stabilized yield on cost, unlevered IRR and WALT come from the model (override them on the IC Deck page).</p>
         <div className="grid-2">
           <label>
             Market type
@@ -276,14 +274,6 @@ export default function DealEditForm({
               <option value="single-user">Single-user (100% leased)</option>
               <option value="lease-up">Lease-up</option>
             </select>
-          </label>
-          <label>
-            Untrended yield on cost (%)
-            <input name="cbUntrendedYoc" type="number" step="0.01" min="0" max="100" inputMode="decimal" defaultValue={pctIn(centerbridge?.untrendedYoc)} />
-          </label>
-          <label>
-            Stabilized yield on cost (%)
-            <input name="cbStabilizedYoc" type="number" step="0.01" min="0" max="100" inputMode="decimal" defaultValue={pctIn(centerbridge?.stabilizedYoc)} />
           </label>
           <label>
             Market-wide stabilized yield, pro forma for this deal (%)

@@ -308,7 +308,7 @@ export default function IcDeckBuilder({ dealId, fileNameStem }: { dealId: string
 }
 
 // Centerbridge returns test inputs (the deck's last slide). Rates are typed as
-// percents and saved as decimals. Blank unlevered IRR and WALT use the model.
+// percents and saved as decimals. Blank yields on cost, unlevered IRR and WALT use the model.
 type CbForm = Record<Exclude<keyof CenterbridgeInputs, "marketType" | "dealType">, string> & { marketType: string; dealType: string };
 const RATE_FIELDS = [
   ["untrendedYoc", "Untrended yield on cost (%)"],
@@ -335,7 +335,10 @@ function CenterbridgeForm({ dealId, model, saved, onSaved, disabled }: { dealId:
   const set = (k: keyof CbForm) => (e: { target: { value: string } }) => { setForm(f => ({ ...f, [k]: e.target.value })); setMessage(null); };
   const preview = evaluateCenterbridge(resolveCenterbridgeInputs(fromForm(form), model));
   const dirty = JSON.stringify(fromForm(form)) !== JSON.stringify(saved ?? EMPTY_CENTERBRIDGE);
-  const modelIrr = model.returns.unlevered.irr, modelWalt = model.rentRoll.waltYears;
+  const modelWalt = model.rentRoll.waltYears;
+  const modelRates: Partial<Record<(typeof RATE_FIELDS)[number][0], number | null | undefined>> = {
+    untrendedYoc: model.yields.mtmCapAllIn, stabilizedYoc: model.yields.returnOnCostAtExit, unleveredIrr: model.returns.unlevered.irr,
+  };
 
   async function save() {
     setSaving(true); setMessage(null);
@@ -350,7 +353,7 @@ function CenterbridgeForm({ dealId, model, saved, onSaved, disabled }: { dealId:
   return (
     <div className="panel-inset">
       <strong>Centerbridge returns test (last slide)</strong>
-      <p className="hint">Blank unlevered IRR and WALT use the model; anything you enter here overrides it.</p>
+      <p className="hint">Blank yields on cost, unlevered IRR and WALT use the model; anything you enter here overrides it.</p>
       <label>Market type
         <select value={form.marketType} disabled={disabled} onChange={set("marketType")}>
           <option value="">—</option><option value="existing">Existing</option><option value="growth">Growth</option>
@@ -364,7 +367,7 @@ function CenterbridgeForm({ dealId, model, saved, onSaved, disabled }: { dealId:
       {RATE_FIELDS.map(([k, label]) => (
         <label key={k}>{label}
           <input type="number" step="0.01" inputMode="decimal" value={form[k]} disabled={disabled} onChange={set(k)}
-            placeholder={k === "unleveredIrr" && modelIrr != null ? `From model: ${(modelIrr * 100).toFixed(2)}` : ""} />
+            placeholder={modelRates[k] != null ? `From model: ${(modelRates[k]! * 100).toFixed(2)}` : ""} />
         </label>
       ))}
       {form.dealType !== "lease-up" && (

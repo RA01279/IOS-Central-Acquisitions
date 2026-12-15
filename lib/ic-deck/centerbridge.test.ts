@@ -9,8 +9,8 @@ const inputs = (over: Partial<CenterbridgeInputs> = {}): CenterbridgeInputs => (
 const run = (over: Partial<CenterbridgeInputs> = {}, model: ModelSummary | null = null) =>
   evaluateCenterbridge(resolveCenterbridgeInputs(inputs(over), model));
 const status = (r: ReturnType<typeof run>) => Object.fromEntries(r.tests.map((t) => [t.key, t.status]));
-const model = (irr: number | null, waltYears: number | null) =>
-  ({ returns: { unlevered: { irr, multiple: null } }, rentRoll: { waltYears } }) as unknown as ModelSummary;
+const model = (irr: number | null, waltYears: number | null, untrended: number | null = null, stabilized: number | null = null) =>
+  ({ returns: { unlevered: { irr, multiple: null } }, rentRoll: { waltYears }, yields: { mtmCapAllIn: untrended, returnOnCostAtExit: stabilized } }) as unknown as ModelSummary;
 
 describe("Centerbridge returns test", () => {
   it("passes a deal that clears every hurdle", () => {
@@ -109,6 +109,19 @@ describe("Centerbridge returns test", () => {
     expect(mergeCenterbridgeInputs(null, undefined)).toBeNull();
     expect(mergeCenterbridgeInputs(inputs({ unleveredIrr: null, waltMonths: null }), blank)).toEqual({ ...blank, waltMonths: null, unleveredIrr: null });
     expect(mergeCenterbridgeInputs(null, { ...blank, marketType: "existing" })).toMatchObject({ marketType: "existing", dealType: null });
+  });
+
+  it("fills blank yields on cost from the model, and manual entries win", () => {
+    const m = model(0.1371, 6, 0.0847, 0.0894);
+    const filled = resolveCenterbridgeInputs(inputs({ untrendedYoc: null, stabilizedYoc: null }), m);
+    expect(filled).toMatchObject({ untrendedYoc: 0.0847, stabilizedYoc: 0.0894 });
+    expect([filled.sources.untrendedYoc?.from, filled.sources.stabilizedYoc?.from]).toEqual(["model", "model"]);
+    const r = evaluateCenterbridge(filled);
+    expect(r.tests.slice(0, 2).map((t) => [t.status, t.fromModel])).toEqual([["pass", true], ["pass", true]]);
+    const manual = resolveCenterbridgeInputs(inputs({ untrendedYoc: 0.069 }), m);
+    expect(manual.untrendedYoc).toBe(0.069);
+    expect(manual.sources.untrendedYoc?.from).toBe("manual");
+    expect(evaluateCenterbridge(manual).tests[0]).toMatchObject({ status: "fail", fromModel: false });
   });
 
   it("parses posted values as percents or decimals", () => {

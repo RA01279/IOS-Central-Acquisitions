@@ -839,9 +839,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
     // KPI cards.
     const cards: Array<{ label: string; t: typeof untrended; value: number | null; fromModel: boolean }> = [
-      { label: "UNTRENDED YIELD ON COST¹", t: untrended, value: i.untrendedYoc, fromModel: false },
-      { label: "STABILIZED YIELD ON COST¹", t: stabilized, value: i.stabilizedYoc, fromModel: false },
-      { label: "UNLEVERED IRR", t: irr, value: i.unleveredIrr, fromModel: i.sources.unleveredIrr?.from === "model" },
+      { label: "UNTRENDED YIELD ON COST¹", t: untrended, value: i.untrendedYoc, fromModel: untrended.fromModel },
+      { label: "STABILIZED YIELD ON COST¹", t: stabilized, value: i.stabilizedYoc, fromModel: stabilized.fromModel },
+      { label: "UNLEVERED IRR", t: irr, value: i.unleveredIrr, fromModel: irr.fromModel },
       { label: "MARKET PRO FORMA YIELD¹", t: market, value: i.marketProFormaYield, fromModel: false },
     ];
     const cardW = 2.2, gap = (9.4 - cardW * 4) / 3, cardY = 2.34, cardH = 1.36;
@@ -879,7 +879,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       s.text([{ runs: [{ text: t.criterion, size: 8, color: INK }] }, ...(t.note ? [{ runs: [{ text: t.note, size: 7.5, italic: true, color: tn.ink }] }] : [])],
         { x: cols[1].x, y, w: cols[1].w, h: rowH }, { size: 8, anchor: "ctr", compact: true });
       s.text(t.target != null ? `≥ ${pct(t.target)}` : t.targetText || "—", { x: cols[2].x, y, w: cols[2].w, h: rowH }, { size: 9.5, color: INK, align: "r", anchor: "ctr" });
-      const fromModel = t.fromModel && t.key === "irr";
+      const fromModel = t.fromModel;
       s.text([{ runs: [{ text: pct(dealValue[r]), bold: true }], align: "r" }, ...(fromModel ? [{ runs: [{ text: "from model", italic: true, size: 7, color: MUTED }], align: "r" as const }] : [])],
         { x: cols[3].x, y, w: cols[3].w, h: rowH }, { size: 9.5, color: INK, anchor: "ctr", compact: true });
       s.text(t.varianceBps != null ? fmtBps(t.varianceBps) : "—", { x: cols[4].x, y, w: cols[4].w, h: rowH },
@@ -898,7 +898,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       "Centerbridge returns test. Inputs are the Centerbridge fields on the deal's IC Deck page; a manual entry always overrides the model.",
       i.sources.unleveredIrr?.from === "model" ? `Unlevered IRR ${pct(i.unleveredIrr)} is from the model: Pro Forma returns block, IRR row, Unlevered column (E8 in the Dalfen template). ${source}` : `Unlevered IRR ${pct(i.unleveredIrr)}: ${i.sources.unleveredIrr ? "entered on the deal" : "not entered and not found in the model"}.`,
       i.dealType === "lease-up" ? "Lease-up deal: WALT is not used." : i.sources.waltMonths?.from === "model" ? `WALT at closing ${i.waltMonths} months is from the model: Rent Roll Total row, "Remaining Term (mo.)" column (K18 in the template), which is SF-weighted years from the Year 0 closing date ('Pro Forma'!K10), x12.` : `WALT at closing: ${i.waltMonths != null ? `${i.waltMonths} months, entered on the deal` : "not entered and not found in the model"}.`,
-      "Untrended YoC, stabilized YoC, market type, deal type and market pro forma yield are entered on the deal.",
+      i.sources.untrendedYoc?.from === "model" ? `Untrended YoC ${pct(i.untrendedYoc)} is from the model: Pro Forma "MTM Cap Rate vs. All-in Cost" (C80 in the template), market rent at closing over all-in cost, no growth.` : `Untrended YoC ${pct(i.untrendedYoc)}: ${i.sources.untrendedYoc ? "entered on the deal" : "not entered and not found in the model"}.`,
+      i.sources.stabilizedYoc?.from === "model" ? `Stabilized YoC ${pct(i.stabilizedYoc)} is from the model: ES Summary "Return on Cost at Exit" (= Pro Forma C81 "Yield on Cost at Exit"), exit-year NOI over all-in cost (trended).` : `Stabilized YoC ${pct(i.stabilizedYoc)}: ${i.sources.stabilizedYoc ? "entered on the deal" : "not entered and not found in the model"}.`,
+      "Market type, deal type and market pro forma yield are entered on the deal.",
     );
   }
 

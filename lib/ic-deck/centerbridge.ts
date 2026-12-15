@@ -145,7 +145,11 @@ export function mergeCenterbridgeInputs(saved: unknown, patch: unknown): Centerb
 
 // ---- model fallback -----------------------------------------------------------
 /**
- * Manual entries win. Blank unlevered IRR and WALT come from the model:
+ * Manual entries win. Blank yields on cost, unlevered IRR and WALT come from the model:
+ *  - Untrended yield on cost: Pro Forma "MTM Cap Rate vs. All-in Cost" (C80 in
+ *    the template): market rent at closing x SF over all-in cost, no growth.
+ *  - Stabilized yield on cost: ES Summary "Return on Cost at Exit" (= Pro Forma
+ *    C81 "Yield on Cost at Exit"): exit-year NOI over all-in cost, trended.
  *  - Unlevered IRR: Pro Forma returns block, the "IRR" row under the
  *    "Unlevered" column (E8 in the Dalfen UW template, = 'Monthly CF'!E11).
  *  - WALT: Rent Roll "Total" row, "Remaining Term (mo.)" column (K18 in the
@@ -157,7 +161,15 @@ export function resolveCenterbridgeInputs(saved: CenterbridgeInputs | null | und
   const base = saved ?? EMPTY_CENTERBRIDGE;
   const sources: Resolved["sources"] = {};
   for (const k of Object.keys(base) as Array<keyof CenterbridgeInputs>) if (base[k] != null) sources[k] = { from: "manual" };
-  let unleveredIrr = base.unleveredIrr, waltMonths = base.waltMonths;
+  let unleveredIrr = base.unleveredIrr, waltMonths = base.waltMonths, untrendedYoc = base.untrendedYoc, stabilizedYoc = base.stabilizedYoc;
+  if (untrendedYoc == null && model?.yields.mtmCapAllIn != null) {
+    untrendedYoc = model.yields.mtmCapAllIn;
+    sources.untrendedYoc = { from: "model", detail: "Pro Forma, MTM Cap Rate vs. All-in Cost" };
+  }
+  if (stabilizedYoc == null && model?.yields.returnOnCostAtExit != null) {
+    stabilizedYoc = model.yields.returnOnCostAtExit;
+    sources.stabilizedYoc = { from: "model", detail: "ES Summary, Return on Cost at Exit" };
+  }
   if (unleveredIrr == null && model?.returns.unlevered.irr != null) {
     unleveredIrr = model.returns.unlevered.irr;
     sources.unleveredIrr = { from: "model", detail: "Pro Forma returns block, Unlevered IRR" };
@@ -166,7 +178,7 @@ export function resolveCenterbridgeInputs(saved: CenterbridgeInputs | null | und
     waltMonths = Math.round(model.rentRoll.waltYears * 12 * 10) / 10;
     sources.waltMonths = { from: "model", detail: `Rent Roll total WALT (${model.rentRoll.waltYears.toFixed(2)} yrs from closing)` };
   }
-  return { ...base, unleveredIrr, waltMonths, sources };
+  return { ...base, unleveredIrr, waltMonths, untrendedYoc, stabilizedYoc, sources };
 }
 
 // ---- the tests ----------------------------------------------------------------
@@ -189,7 +201,7 @@ export function evaluateCenterbridge(inputs: Resolved): CenterbridgeResult {
     `Existing ${ge} ${pct(TARGETS.untrended.existing)} · Growth ${ge} ${pct(TARGETS.untrended.growth)}`,
     i.marketType ? TARGETS.untrended[i.marketType] : null,
     `${pct(TARGETS.untrended.existing)} / ${pct(TARGETS.untrended.growth)}`,
-    i.untrendedYoc, blank("marketType", "untrendedYoc"));
+    i.untrendedYoc, blank("marketType", "untrendedYoc"), fromModel("untrendedYoc"));
 
   // 2. Stabilized yield on cost: the rule depends on the deal type. Lease-up
   // deals never need WALT.
@@ -198,7 +210,7 @@ export function evaluateCenterbridge(inputs: Resolved): CenterbridgeResult {
   const stabCriterion = i.dealType === "lease-up" ? leaseUpRule : i.dealType === "single-user" ? singleUserRule : `${leaseUpRule} · ${singleUserRule}`;
   let stabilized: TestResult;
   if (i.dealType === "lease-up") {
-    stabilized = measured("stabilized", "Stabilized Yield on Cost", stabCriterion, TARGETS.stabilized.leaseUp, "", i.stabilizedYoc, blank("stabilizedYoc"));
+    stabilized = measured("stabilized", "Stabilized Yield on Cost", stabCriterion, TARGETS.stabilized.leaseUp, "", i.stabilizedYoc, blank("stabilizedYoc"), fromModel("stabilizedYoc"));
   } else if (i.dealType === "single-user") {
     const walt = i.waltMonths;
     if (walt != null && walt <= TARGETS.minWaltMonths) {
@@ -206,17 +218,17 @@ export function evaluateCenterbridge(inputs: Resolved): CenterbridgeResult {
         key: "stabilized", label: "Stabilized Yield on Cost", criterion: stabCriterion,
         target: null, targetText: `WALT > ${TARGETS.minWaltMonths} mo`, deal: i.stabilizedYoc, varianceBps: null,
         status: "not-eligible", note: `Not eligible for single-user test: WALT at closing is ${fmtMonths(walt)}${fromModel("waltMonths") ? " (from model)" : ""}, ${TARGETS.minWaltMonths} months or less.`,
-        missing: [], fromModel: fromModel("waltMonths"),
+        missing: [], fromModel: fromModel("stabilizedYoc"),
       };
     } else {
       const target = i.marketType ? TARGETS.stabilized.singleUser[i.marketType] : null;
       stabilized = measured("stabilized", "Stabilized Yield on Cost", stabCriterion, target,
         `${pct(TARGETS.stabilized.singleUser.existing)} / ${pct(TARGETS.stabilized.singleUser.growth)}`,
-        i.stabilizedYoc, blank("marketType", "stabilizedYoc", "waltMonths"));
+        i.stabilizedYoc, blank("marketType", "stabilizedYoc", "waltMonths"), fromModel("stabilizedYoc"));
       if (walt != null && stabilized.status !== "needs-input") stabilized.note = `Single-user, WALT at closing ${fmtMonths(walt)}${fromModel("waltMonths") ? " (from model)" : ""}.`;
     }
   } else {
-    stabilized = measured("stabilized", "Stabilized Yield on Cost", stabCriterion, null, "Set deal type", i.stabilizedYoc, blank("dealType", "stabilizedYoc"));
+    stabilized = measured("stabilized", "Stabilized Yield on Cost", stabCriterion, null, "Set deal type", i.stabilizedYoc, blank("dealType", "stabilizedYoc"), fromModel("stabilizedYoc"));
   }
 
   // 3. Unlevered IRR.
