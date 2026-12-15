@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
+import { zoningState, type IcDeckFormInputs } from "./form-inputs";
 import type { TaxSummary } from "../property-taxes/summary";
 import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
 import { referenceRoles, validateReference, referenceBudget } from "./reference";
@@ -82,6 +83,10 @@ export interface IcDeckInput {
   snips?: DeckSnips;
   /** Centerbridge returns test inputs saved on the deal; blank IRR and WALT come from the model. */
   centerbridge?: CenterbridgeInputs | null;
+  /** Deal form fields for the deck (zoning, ...); see form-inputs.ts. */
+  form?: IcDeckFormInputs | null;
+  /** Filled during the build: items the deck needs and doesn't have yet. */
+  report?: { missing: string[] };
   maps: Partial<Record<"coverPhoto" | "coverAerial" | "location" | "aerial" | "aerialClose" | "leaseComps" | "saleComps" | "portfolio" | "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", Picture>>;
   preparedOn: Date;
   reference?: { bytes: Uint8Array; name: string };
@@ -165,7 +170,12 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   const pricePsf = m.capitalization.find(c => /price/i.test(c.label))?.psf;
   const denominator = price && pricePsf && m.property.siteSf && Math.abs(price / m.property.siteSf - pricePsf) / pricePsf < .02 ? "land" : price && pricePsf && m.property.buildingSf && Math.abs(price / m.property.buildingSf - pricePsf) / pricePsf < .02 ? "building" : "model basis";
   const hold = m.returns.holdYears;
-  const holdTag = `${hold ?? "?"}-Yr Hold; ${pct(m.yields.exitCap, 2)} exit`;
+  // Hold label from the model's own month count: "5-Yr Hold" for whole holds of
+  // five years or more (Lathrop), "36-Mo Hold" below that (14555).
+  const holdMo = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
+  const holdLabel = holdMo == null ? "Hold —" : holdMo >= 60 && holdMo % 12 === 0 ? `${holdMo / 12}-Yr Hold` : `${holdMo}-Mo Hold`;
+  const holdTag = `${holdLabel}; ${pct(m.yields.exitCap, 2)} exit`;
+  const missing = input.report?.missing ?? [];
   const source = `Model: ${m.source.fileName}${m.source.modelDate ? ` (as of ${date(m.source.modelDate)})` : ""}`;
   const footer = `DRAFT for IC review · Built ${date(input.preparedOn.toISOString())}${m.source.modelDate ? ` · Model as of ${date(m.source.modelDate)}` : ""} · Sources in slide notes`;
   const slides: SlideBuilder[] = [];
@@ -256,14 +266,20 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const holdBasis = `(${holdTag})`;
     const coc = m.returns.avgCashOnCash?.levered ?? null;
     const mtmAllIn = m.yields.mtmCapAllIn ?? null;
+    // The six Lathrop cards. Equity Multiple and Avg. Cash-on-Cash are the levered
+    // (gross) column, as Lathrop's 2.47x ties to Assumptions!G7, not E7 or F7.
+    const waltYrs = m.rentRoll.waltYears;
+    const lastExpiry = m.rentRoll.rows.filter((r) => !/vacan/i.test(r.tenant) && r.expiration).map((r) => r.expiration!.slice(0, 4)).sort().pop() ?? null;
+    const waltBasis = lastExpiry ? `(Lease exp. ${lastExpiry})` : waltYrs != null && m.dates.acquisition ? `(through ${Math.floor(Number(m.dates.acquisition.slice(0, 4)) + Number(m.dates.acquisition.slice(5, 7)) / 12 + waltYrs)})` : "(at closing)";
     const tiles: Array<[string, string, string]> = [
       [pct(m.returns.levered.irr), "GLIRR", holdBasis],
       [pct(m.returns.lp.irr), "Levered LP IRR", holdBasis],
       [pct(m.returns.unlevered.irr), "GUIRR", holdBasis],
       [mult(m.returns.levered.multiple), "Equity Multiple", holdBasis],
-      coc != null ? [pct(coc, 2), "Avg. Cash-on-Cash", holdBasis] : [pct(m.yields.goingIn, 2), "Going-in Cap Rate", "(Year 1 NOI / price)"],
-      mtmAllIn != null ? [pct(mtmAllIn, 2), "MTM on All-in Cost", "(market rent NOI)"] : [pct(m.yields.returnOnCostAtExit, 2), "Yield-to-Cost at Exit", holdBasis],
+      [pct(coc, 2), "Avg. Cash-on-Cash", holdBasis],
+      [waltYrs == null ? "—" : `${waltYrs.toFixed(1)} Yrs`, "WALT", waltYrs == null ? "(no in-place lease)" : waltBasis],
     ];
+    if (coc == null) missing.push("Executive Summary: Avg. Cash-on-Cash not found in the model (levered CoC row).");
     tiles.forEach(([big, label, basis], i) => {
       const box = { x: 0.2 + i * 1.6, y: 1.62, w: 1.5, h: 0.78 };
       s.rect(box, "FFFFFF", NAVY, "rect", 2.25);
@@ -282,7 +298,6 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const tenantLine = tenants.length ? `leased to ${tenants.join(", ").replace(/\.$/, "")}` : "currently vacant";
     // Business plan and exit, written from the model as the master's overview does.
     const leaseValue = (label: string) => m.leasing.find((l) => l.label === label)?.value ?? null;
-    const holdMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
     const rr = m.rentRoll.totals;
     const markToMarket = rr?.sbrAnnual && rr.marketAnnual ? rr.marketAnnual / rr.sbrAnnual - 1 : null;
     const releasing = [leaseValue("Term Length") && `${leaseValue("Term Length")} term`, leaseValue("Renewal Probability") && `${leaseValue("Renewal Probability")} renewal probability`,
@@ -294,29 +309,56 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       return near(m.property.buildingSf) ? `${usd(q, 2)}/SF building` : near(m.property.siteSf) ? `${usd(q, 2)}/SF land` : "";
     })();
     const capex = m.capitalization.find(c => /capex|capital improvements/i.test(c.label))?.amount;
+    const AMBER = "B4541A";
+    const amberBody = (t: string, rest = ""): Para => ({ runs: [{ text: t, size: 9, bold: true, color: AMBER }, ...(rest ? [{ text: rest, size: 9 }] : [])], bullet: true, spaceAfter: 2 });
+
+    // (1) Centerbridge: the result line and every failing test with its variance,
+    // straight from centerbridge.ts (same evaluation as the Centerbridge slide).
+    const cb = evaluateCenterbridge(resolveCenterbridgeInputs(input.centerbridge, m));
+    const cbMiss = (t: (typeof cb.tests)[number]) => t.status === "not-eligible"
+      ? `${t.label} not eligible (single-user WALT ≤ 18 mo)`
+      : `${t.label} ${pct(t.deal, 2)} vs. ${t.target != null ? pct(t.target, 2) : t.targetText} (${fmtBps(t.varianceBps)}${t.dealLevel === "pass" ? ", fails on Footnote 1" : ""})`;
+    const cbPara: Para = cb.banner.tone === "pass"
+      ? { runs: [{ text: "Meets all Centerbridge criteria", size: 9, bold: true, color: "1E7B4A" }, { text: `: ${cb.tests.map((t) => `${t.label} ${pct(t.deal, 2)} (${fmtBps(t.varianceBps)})`).join("; ")}.`, size: 9 }], bullet: true, spaceAfter: 2 }
+      : { runs: [{ text: cb.banner.text, size: 9, bold: true, color: cb.banner.tone === "fail" ? "B42318" : AMBER },
+          { text: `${cb.misses.length ? ": " + cb.misses.map(cbMiss).join("; ") : ""}${cb.needsInput.length ? `${cb.misses.length ? "; " : ": "}awaiting ${cb.needsInput.map((t) => t.label).join(", ")}` : ""}. See slide ${CENTERBRIDGE_SLIDE}.`, size: 9 }], bullet: true, spaceAfter: 2 };
+    if (cb.needsInput.length) missing.push(`Centerbridge test: ${cb.needsInput.map((t) => `${t.label} needs ${t.missing.join(", ")}`).join("; ")}.`);
+
+    // (2) Zoning: always present; confirmed only from the deal form with a source.
+    const zn = zoningState(input.form?.zoning);
+    const zoningPara: Para = zn.confirmed
+      ? body(`Confirmed: ${[zn.district, zn.text].filter(Boolean).join(" — ")} (Source: ${zn.source}).`)
+      : amberBody("Zoning not yet confirmed", zn.district || zn.text ? ` (entered, unconfirmed: ${[zn.district, zn.text].filter(Boolean).join(" — ")}).` : ".");
+    if (!zn.confirmed) missing.push(`Zoning: ${zn.why}. Enter district, permitted use and source on the IC Deck page.`);
+
+    // (3) Tenant demand: the market canvas inventory (same dataset as the canvas slides).
+    const cvs = input.site?.canvas;
+    const demandPara: Para = cvs ? (() => {
+      const user = cvs.ownerType.find((r) => r.label === "User");
+      const inst = cvs.ownerType.find((r) => r.label === "Institutional Owner");
+      const uses = [...cvs.tenantUse].filter((r) => r.label !== "Other").sort((x, y) => y.share - x.share).slice(0, 3).map((r) => `${r.label} ${pct(r.share, 0)}`).join(", ");
+      return body(`${n0(cvs.total.count)} IOS sites / ${n0(cvs.total.acres)} gross AC within ${cvs.radiusMiles} mi, ${pct(cvs.total.vacancy, 1)} vacant by acreage; ${user ? `${pct(user.share, 0)} user-owned` : ""}${user && inst ? `, ${pct(inst.share, 0)} institutional` : ""}${uses ? `; top uses ${uses}` : ""} (Dalfen IOS inventory, updated ${cvs.source.updated}).`);
+    })() : OPEN("tenant demand: market canvas inventory not loaded for this site");
+    if (!cvs) missing.push("Tenant Demand / Market Canvas: no IOS inventory around the site (canvas did not load).");
+
+    const loc = drafted("locationHighlights");
     s.text([
+      head("Centerbridge Returns"), cbPara,
+      head("Zoning"), zoningPara,
+      head("Tenant Demand"), demandPara,
       head("Site Overview"),
-      body(`${pct(occupied, 2)} leased IOS site in ${cityState} on ${m.property.acres?.toFixed(2) ?? "—"} acres with a ${sf(m.property.buildingSf)} building (${pct(m.property.coverage, 2)} coverage), ${tenantLine}.`),
-      body(`Going-in basis of ${usd(pricePsf, 2)}/SF ${denominator} (${usd(price)} purchase price); all-in cost of ${usd(m.totalCost.psf, 2)}/SF ${denominator} (${usd(m.totalCost.amount)}).`),
-      drafted("locationHighlights") ? { runs: [{ text: "Location Highlights", bold: true, color: NAVY, size: 10 }, DRAFT_TAG], spaceAfter: 1 } : head("Location Highlights"),
-      ...(drafted("locationHighlights")?.bullets.slice(0, 2).map(body) ?? [OPEN("highway access, submarket, nearby demand drivers")]),
-      head("Business Plan — Model Assumptions"),
-      body(`${deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? "Sale-leaseback" : "Acquisition"}${tenants.length ? ` with ${tenants.join(", ")}` : " with vacancy at closing"}; ${m.rentRoll.rows[0]?.expiration ? `recorded lease expiration ${date(m.rentRoll.rows[0].expiration)}.` : "lease timing requires confirmation."}`),
-      ...(holdMonths ? [body(`${holdMonths}-month (${hold}-year) hold: acquire ${monthYearIso(m.dates.acquisition)}, exit ${monthYearIso(m.dates.sale)}.`)] : []),
-      body(`${m.rentRoll.waltYears != null ? `${m.rentRoll.waltYears.toFixed(1)}-year WALT at closing; ` : ""}${markToMarket != null && rr
-        ? `in-place rent of ${usd(rr.sbrAnnual)}/yr re-marks to ${usd(rr.marketAnnual)}/yr market (${markToMarket >= 0 ? "+" : ""}${pct(markToMarket, 0)})${leaseValue("Market Rent") ? ` at ${leaseValue("Market Rent")}` : ""} at rollover.`
-        : `${m.rentRoll.rows[0]?.marketPsfMonthly != null ? usd(m.rentRoll.rows[0].marketPsfMonthly, 2) + "/building SF/month market rent." : "market rent requires confirmation."}`}`),
-      body(`${releasing ? `Re-leasing: ${releasing}; ` : ""}${m.rentRoll.rows[0]?.downtimeMonths ?? "unspecified"} months modeled downtime${capex ? `; capital improvements budget of ${usd(capex)}` : ""}.`),
+      body(`${pct(occupied, 0)} leased IOS site on ${m.property.acres?.toFixed(2) ?? "—"} AC with a ${sf(m.property.buildingSf)} building (${pct(m.property.coverage, 1)} coverage), ${tenantLine}.`),
+      body(`${usd(price)} purchase price (${usd(pricePsf, 2)}/SF ${denominator}); ${usd(m.totalCost.amount)} all-in (${usd(m.totalCost.psf, 2)}/SF ${denominator}).`),
       head("Deal Status"),
       body(status + (terms ? `; ${terms}.` : ".")),
-      drafted("zoning") ? { runs: [{ text: "Zoning", bold: true, color: NAVY, size: 10 }, DRAFT_TAG], spaceAfter: 1 } : head("Zoning"),
-      ...(drafted("zoning")?.bullets.slice(0, 2).map(body) ?? [OPEN("governing jurisdiction, district and outdoor-storage rights (see Site research agent)")]),
       head("Underwriting Assumptions"),
-      body(`${hold ?? "—"}-year hold; ${pct(m.yields.exitCap, 2)} exit cap on a ${pct(m.yields.returnOnCostAtExit, 2)} yield-to-cost; ${usd(fees)} of acquisition, financing and other costs capitalized into the ${usd(m.totalCost.psf, 2)}/SF ${denominator} all-in basis.`),
-      body(`Debt: ${pct(m.debt.ltc, 2)} LTC (${usd(m.debt.loan)} loan${m.debt.equity != null ? `, ${usd(m.debt.equity)} equity` : ""}), ${pct(m.debt.index, 2)} index + ${pct(m.debt.spread, 2)} spread, ${m.debt.interestOnlyMonths ?? "—"} months interest-only.`),
-      ...(holdMonths && m.exit?.salesProceeds ? [body(`Exit at month ${holdMonths} (${monthYearIso(m.dates.sale)}) at a ${pct(m.yields.exitCap, 2)} cap: ${usd(m.exit.salesProceeds)} gross sale price${exitBasis ? ` (${exitBasis})` : ""}; base case ${pct(m.returns.levered.irr)} levered IRR, ${mult(m.returns.levered.multiple)} multiple${m.returns.profit != null ? `, ${usd(m.returns.profit)} profit` : ""}.`)] : []),
-      ...taxPara(),
-    ], { x: 0.2, y: 2.56, w: 5.45, h: 4.36 }, { size: 8.5 });
+      body(`${holdMo ?? "—"}-month hold (${monthYearIso(m.dates.acquisition)} to ${monthYearIso(m.dates.sale)}); ${pct(m.yields.exitCap, 2)} exit cap on a ${pct(m.yields.returnOnCostAtExit, 2)} yield on cost${m.exit?.salesProceeds ? `; ${usd(m.exit.salesProceeds)} gross sale${exitBasis ? ` (${exitBasis})` : ""}` : ""}.`),
+      body(`${waltYrs != null ? `${waltYrs.toFixed(1)}-yr WALT; ` : ""}${markToMarket != null && rr ? `in-place ${usd(rr.sbrAnnual)}/yr vs. ${usd(rr.marketAnnual)}/yr market (${markToMarket >= 0 ? "+" : ""}${pct(markToMarket, 0)})` : "market rent requires confirmation"}${releasing ? `; re-leasing ${releasing}` : ""}${capex ? `; ${usd(capex)} capex` : ""}.`),
+      body(`Debt: ${pct(m.debt.ltc, 0)} LTC (${usd(m.debt.loan)}), ${pct(m.debt.index, 2)} + ${pct(m.debt.spread, 2)}, ${m.debt.interestOnlyMonths ?? "—"} mo. IO; ${usd(fees)} of costs capitalized.`),
+      ...(taxFlag ? taxPara() : []),
+      loc ? { runs: [{ text: "Location Highlights", bold: true, color: NAVY, size: 10 }, DRAFT_TAG], spaceAfter: 1 } : head("Location Highlights"),
+      ...(loc ? loc.bullets.slice(0, 1).map(body) : [OPEN("highway access, submarket, nearby demand drivers")]),
+    ], { x: 0.2, y: 2.56, w: 5.45, h: 4.4 }, { size: 8.5 });
     // Right-hand side: the model's own Overview range as Excel draws it (the
     // master's layout), else tables sharing the space; rows shrink for long capitalizations.
     const overview = input.snips?.snip_overview;
@@ -342,7 +384,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     }
     s.notes.push(source + ": ES Summary, Pro Forma returns block and debt terms.", `Hopper deal record: stage ${deal.stageLabel}; LOI terms as last saved.`);
     noteDraft(s, "locationHighlights", "Location Highlights");
-    noteDraft(s, "zoning", "Zoning");
+    if (narrative?.sections.zoning.bullets.length) { s.notes.push("Zoning research leads (NOT on the slide; zoning prints only from the deal form with a source):", ...narrative.sections.zoning.bullets.map((b) => "• " + b)); noteDraft(s, "zoning", "Zoning leads"); }
+    if (zn.confirmed) s.notes.push(`Zoning: deal form (IC Deck page), confirmed; source ${zn.source}.`);
+    s.notes.push(`Centerbridge line: centerbridge.ts evaluation, same as slide ${CENTERBRIDGE_SLIDE}.`, cvs ? `Tenant Demand: Dalfen IOS inventory (ArcGIS ${cvs.source.title}, updated ${cvs.source.updated}), ${cvs.radiusMiles}-mile radius; same dataset as the Market Canvas slides.` : "Tenant Demand: no canvas data.");
     if (m.warnings.length) s.notes.push("MODEL CHECKS — resolve before circulating:", ...m.warnings.map((x) => "• " + x));
   }
 

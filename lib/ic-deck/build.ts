@@ -265,8 +265,9 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   // the column yet still builds the deck (the slide then shows Needs Input).
   const centerbridge = await loadCenterbridgeInputs(input.dealId);
 
+  const report = { missing: [] as string[] };
   const buffer = renderIcDeck({
-    model,
+    model, report,
     deal: {
       id: deal.id, address: prop?.address ?? model.property.address ?? "Subject property", city: prop?.city ?? null,
       state: model.property.state, market: prop?.market ?? null, submarket: prop?.submarket ?? null,
@@ -285,7 +286,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   const name = `${(prop?.address ?? "Deal").replace(/[^\w .-]+/g, "").trim()} - IC Exec Summary (draft).pptx`;
   const photoCount = [photos.cover, photos.coverLeft, photos.coverRight, photos.tenantLogo].filter(Boolean).length + photos.site.length + photos.tenant.length;
   const slides = Object.keys(new PizZip(buffer).files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
-  return { buffer: Buffer.from(buffer), name, warnings: model.warnings, slides, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
+  return { buffer: Buffer.from(buffer), name, warnings: [...model.warnings, ...report.missing.map((x) => "MISSING: " + x)], slides, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
 }
 
 /** The deal's saved Centerbridge returns test inputs; null if none or not readable. */

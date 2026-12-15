@@ -48,7 +48,7 @@ export function referenceBudget(zip: PizZip) {
 export function referenceNarrative(zip: PizZip, name: string): Narrative {
   const paragraphs = [...(zip.file("ppt/slides/slide2.xml")?.asText() ?? "").matchAll(/<a:p>[\s\S]*?<\/a:p>/g)]
     .map(m => [...m[0].matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)].map(t => decode(t[1])).join("").trim());
-  const labels: Record<string, NarrativeKey | null> = { "Location Highlights": "locationHighlights", "Zoning": "zoning", "Business Plan": null, "Underwriting Assumptions": null, "Site Overview": null };
+  const labels: Record<string, NarrativeKey | null> = { "Location Highlights": "locationHighlights", "Zoning": "zoning", "Business Plan": null, "Underwriting Assumptions": null, "Site Overview": null, "Centerbridge Returns": null, "Tenant Demand": null, "Deal Status": null };
   const sections = Object.fromEntries(["locationHighlights", "zoning", "tenant", "tenantCredit", "market"].map(k => [k, { bullets: [] as string[], sources: [`Analyst source deck: ${name}; retained source text, not newly researched.`], unverified: [] as string[] }])) as Narrative["sections"];
   let key: NarrativeKey | null = null;
   for (const paragraph of paragraphs) {
