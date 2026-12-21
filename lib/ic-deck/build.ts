@@ -12,8 +12,11 @@ import { COMP_POLICY, scoreComps, unitValue, directBuildingRent, isUsableForDist
 import { loadCompEvidence, subjectOf } from "@/lib/comps/evidence";
 import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/ic-deck/model";
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
-import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
+import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, loadScenarioRun, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
 import { TieOutError } from "./tieout";
+import { buildScenarioSpec, parseScenarioRun, scenarioTables } from "./scenarios";
+import type { IcDeckInput } from "./deck";
+type IcDeckScenarios = IcDeckInput["scenarios"];
 import { parseFormInputs, mergeFormInputs, type IcDeckFormInputs } from "./form-inputs";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
 import { parseCenterbridgeInputs, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
@@ -132,6 +135,22 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   // Excel pictures only belong to the saved version they were exported from; a
   // workbook chosen in the browser gets the redrawn tables instead.
   const snips = savedVersion != null ? await loadDeckSnips(db, input.dealId, savedVersion).catch((): DeckSnips => ({})) : {};
+  // Required sensitivities: the helper's Excel run for this same UW version. A run
+  // whose base case doesn't reproduce the model within 1 bp stops the build.
+  const centerbridge = await loadCenterbridgeInputs(input.dealId);
+  let scenarios: IcDeckScenarios = null;
+  {
+    const inputs = model.scenarioInputs;
+    const spec = inputs ? buildScenarioSpec(inputs, model.trace) : { spec: null, why: "the model was read without scenario inputs" };
+    const saved = savedVersion != null && spec.spec ? await loadScenarioRun(db, input.dealId, savedVersion).catch(() => null) : null;
+    const run = saved ? parseScenarioRun(saved.run) : null;
+    if (!spec.spec) scenarios = { hold: null, rent: null, missingRent: [], engine: null, ranAt: null, why: spec.why };
+    else if (run && inputs) {
+      const t = scenarioTables(inputs, run, model.trace, centerbridge);
+      if (t.problems.length) throw new BuildError(422, `The deck was not built: the Excel sensitivity run doesn't match the model. ${t.problems.join(" ")}`);
+      scenarios = { hold: t.hold, rent: t.rent, missingRent: t.missingRent, engine: run.engine, ranAt: saved?.uploadedAt ?? null };
+    } else if (inputs) scenarios = { hold: null, rent: null, missingRent: inputs.rentCases.length ? [] : [-10, -5, 5, 10], engine: null, ranAt: null };
+  }
   let reference: { bytes: Uint8Array; name: string } | undefined;
   if (input.referenceId) {
     if (typeof input.referenceId !== "string" || !UUID.test(input.referenceId)) throw new BuildError(400, "Invalid source deck");
@@ -265,7 +284,6 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
 
   // Centerbridge returns test inputs. Read on their own so a database without
   // the column yet still builds the deck (the slide then shows Needs Input).
-  const centerbridge = await loadCenterbridgeInputs(input.dealId);
   const form = await loadIcDeckForm(input.dealId);
 
   const report: { missing: string[]; tieout?: string[] } = { missing: [] };
@@ -281,7 +299,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       lastOffer: offers[0] ? { price: Number(offers[0].price), date: String(offers[0].offered_at).slice(0, 10) } : null,
       ddEndOn: deal.dd_end_on ?? null, closingOn: deal.closing_on ?? null, loi,
     },
-    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes, centerbridge, form,
+    leaseComps, saleComps, compRadiusMiles: COMP_POLICY.radiusMiles, compRadii, assets, maps, photos, snips, narrative, reference, preparedOn: new Date(), taxes, centerbridge, form, scenarios,
     site: {
       parcel: parcel ? { acres: parcel.acres, parcelCount: parcel.parcelCount, dealAcres: parcel.dealAcres, matchesDeal: parcel.matchesDeal, owner: parcel.owner, source: parcel.source } : null,
       canvas: canvas && canvasView ? { ...canvas, view: canvasView, legends: { occupancy: OCCUPANCY_COLORS, tenantUse: tenantColors(canvas.tenantUse.map((r) => r.label)), owner: OWNER_COLORS } } : null,

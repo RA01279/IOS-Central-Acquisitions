@@ -16,6 +16,7 @@ import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
 import { TieOut } from "./tieout";
+import type { ScenarioTable } from "./scenarios";
 import { zoningState, ddBudget, DALFEN_SHARE, PARTNER_SHARE, PARTNER_NAME, type IcDeckFormInputs } from "./form-inputs";
 import type { TaxSummary } from "../property-taxes/summary";
 import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
@@ -84,6 +85,8 @@ export interface IcDeckInput {
   snips?: DeckSnips;
   /** Centerbridge returns test inputs saved on the deal; blank IRR and WALT come from the model. */
   centerbridge?: CenterbridgeInputs | null;
+  /** Required sensitivities recalculated in Excel (scenarios.ts); why = reason they are unavailable. */
+  scenarios?: { hold: ScenarioTable | null; rent: ScenarioTable | null; missingRent: number[]; engine: string | null; ranAt: string | null; why?: string | null } | null;
   /** Deal form fields for the deck (zoning, ...); see form-inputs.ts. */
   form?: IcDeckFormInputs | null;
   /** Filled during the build: items the deck needs and doesn't have yet. */
@@ -636,7 +639,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       [years(baseMonths), 1.42, [sens.snip_sensitivity_1, sens.snip_sensitivity_2], ""],
       [years(altMonths), 3.25, altOk ? [sens.alt_snip_sensitivity_1, sens.alt_snip_sensitivity_2] : [undefined, undefined],
         sens.alt_snip_sensitivity_1 && !altOk ? "Not shown: the recalculated grids came back identical to the base case, so the hold change did not take effect." : "Not shown: the Hopper helper recalculates this hold in Excel after the next model upload."],
-      ["Delayed Financing Sensitivities", 5.08, [sens.snip_delayeddeal, sens.snip_delayedlp], "Not shown: this model has no Snip_DelayedDeal / Snip_DelayedLP ranges."],
+      // Delayed financing only when the model has it.
+      ...(sens.snip_delayeddeal && sens.snip_delayedlp ? [["Delayed Financing Sensitivities", 5.08, [sens.snip_delayeddeal, sens.snip_delayedlp], ""] as [string, number, [Picture | undefined, Picture | undefined], string]] : []),
     ];
     for (const [label, y, [deal, lp], missing] of rows) {
       s.text(label, { x: 0.4, y, w: 9.2, h: 0.28 }, { size: 13, bold: true, color: NAVY });
@@ -724,7 +728,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
           s.notes.push(caveat);
         }
       }
-      section("Delayed Financing Sensitivities", 5.02, m.sensitivities.delayed, true);
+      if (m.sensitivities.delayed) section("Delayed Financing Sensitivities", 5.02, m.sensitivities.delayed, true);
       if (alternate) s.notes.push(`Alternate hold (${alternate.months} months): ${alternate.source}, cached Deal and LP data tables.`);
       if (m.sensitivities.delayed) s.notes.push(source + ": Snip_DelayedDeal and Snip_DelayedLP, checked against the saved base returns.");
     }
@@ -741,6 +745,56 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.notes.push(source + ": Pro Forma support tables (deal level and LP), cached values from Excel's data tables.");
     const stale = m.warnings.filter((w) => /sensitivity|data tables|exit-cap table/i.test(w));
     if (stale.length) s.notes.push(...stale.map((w) => "MODEL CHECK: " + w));
+  }
+
+  // 11b-c. Required sensitivities, recalculated in Excel ---------------------
+  // Hold x exit cap and market rent x exit cap, run through the workbook itself by
+  // the Hopper helper (scenarios.ts / excel-scenarios.ps1). Never computed here.
+  {
+    const sc = input.scenarios ?? null;
+    const capHeader = (t: ScenarioTable) => t.caps.map((c) => `${c.label}${c.base ? " (base)" : ""}`);
+    const cellText = (irr: number | null, em: number | null) => (irr == null ? "—" : `${pct(irr, 1)} / ${mult(em)}`);
+    const draw = (title: string, role: string, t: ScenarioTable | null, rowHead: string, why: string) => {
+      const s = slide(title, role);
+      generatedOnly.add(s);
+      if (!t) {
+        s.placeholder(why, { x: 0.3, y: 1.45, w: 9.4, h: 5.3 });
+        return s;
+      }
+      const baseRow = t.rows.findIndex((r) => r.base), baseCol = t.caps.findIndex((c) => c.base);
+      const n = t.rows.length, rh = 0.3;
+      s.text([{ runs: [{ text: "Deal Returns", bold: true, color: NAVY }, { text: "  (gross levered IRR / equity multiple)", color: MUTED, size: 8 }] }], { x: 0.3, y: 1.42, w: 9.4, h: 0.26 }, { size: 11 });
+      let y = s.table([rowHead, ...capHeader(t), "Centerbridge"],
+        t.rows.map((r) => [r.label, ...r.cells.map((c) => cellText(c.dealIrr, c.dealEm)), ""]),
+        { x: 0.3, y: 1.7, w: 9.4, h: rh * (n + 1) }, { size: 8.5, widths: [1.45, 1.35, 1.35, 1.35, 1.35, 1.35, 1.2], align: ["l", "ctr", "ctr", "ctr", "ctr", "ctr", "ctr"], rowHeight: rh, highlight: baseRow >= 0 ? [[baseRow, baseCol + 1]] : [] });
+      // Centerbridge words in their tone.
+      t.rows.forEach((r, i) => {
+        const ink = r.centerbridge.tone === "pass" ? "1E7B4A" : r.centerbridge.tone === "fail" ? "B42318" : "B4541A";
+        s.text([{ runs: [{ text: r.centerbridge.text, bold: true, color: ink }], align: "ctr" }], { x: 8.5, y: 1.7 + rh * (i + 1), w: 1.2, h: rh }, { size: 8.5, anchor: "ctr" });
+      });
+      s.text([{ runs: [{ text: "LP Returns", bold: true, color: NAVY }, { text: "  (levered LP IRR / equity multiple)", color: MUTED, size: 8 }] }], { x: 0.3, y: y + 0.2, w: 9.4, h: 0.26 }, { size: 11 });
+      y = s.table([rowHead, ...capHeader(t)],
+        t.rows.map((r) => [r.label, ...r.cells.map((c) => cellText(c.lpIrr, c.lpEm))]),
+        { x: 0.3, y: y + 0.48, w: 8.2, h: rh * (n + 1) }, { size: 8.5, widths: [1.45, 1.35, 1.35, 1.35, 1.35, 1.35], align: ["l", "ctr", "ctr", "ctr", "ctr", "ctr"], rowHeight: rh, highlight: baseRow >= 0 ? [[baseRow, baseCol + 1]] : [] });
+      s.text([{ runs: [{ text: `Shaded: base case. Each cell is the workbook recalculated in Excel with that ${t.kind === "hold" ? "hold (Pro Forma Month of Sale and Capitalized NOI)" : "ARGUS rent-case run"} and exit cap (Pro Forma Exit Cap); the base case reproduces the saved model within 1 bp. Centerbridge: this row's own untrended and stabilized yield on cost and unlevered IRR at the base exit cap, with the deal's market and deal type.`, color: MUTED }] }],
+        { x: 0.3, y: y + 0.15, w: 9.4, h: 0.6 }, { size: 7.5 });
+      s.notes.push(`Recalculated in ${sc?.engine ?? "Excel"} by the Hopper helper${sc?.ranAt ? ` on ${date(sc.ranAt)}` : ""} from this UW version; nothing in the deck models cash flow.`);
+      return s;
+    };
+    const noRun = sc?.why ? `Required sensitivity not available: ${sc.why}.` : "Required sensitivity: the Hopper helper recalculates it in Excel after the deck is built (it needs the helper running on a PC with Excel).";
+    draw("Sensitivity Analysis – Hold Period × Exit Cap", "sensHold", sc?.hold ?? null, "Hold", noRun);
+    if (sc?.hold) {
+      const b = sc.hold.rows.find((r) => r.base)?.cells[sc.hold.caps.findIndex((c) => c.base)];
+      if (b) {
+        tie.cell("Sensitivity (hold × cap)", "Base cell deal IRR", pct(b.dealIrr, 1), "leveredIrr", (v) => pct(v, 1));
+        tie.cell("Sensitivity (hold × cap)", "Base cell deal multiple", mult(b.dealEm), "leveredMultiple", (v) => mult(v));
+        tie.cell("Sensitivity (hold × cap)", "Base cell LP IRR", pct(b.lpIrr, 1), "lpIrr", (v) => pct(v, 1));
+        tie.cell("Sensitivity (hold × cap)", "Base cell LP multiple", mult(b.lpEm), "lpMultiple", (v) => mult(v));
+      }
+    }
+    const rentWhy = !sc ? noRun
+      : `Market rent × exit cap needs the analyst's ARGUS runs at ${sc.missingRent.map((p) => `${p > 0 ? "+" : "−"}${Math.abs(p)}%`).join(", ")} market rent. In the model, market rent reaches the cash flow only through the pasted ARGUS run, so Excel cannot recalculate it. Paste each run as tabs "Argus - Rent -10%", "Lease Audit - Rent -10%" and "MLA - Rent -10%" (same for -5%, +5%, +10%), save the UW version, and the helper runs them.`;
+    draw("Sensitivity Analysis – Market Rent × Exit Cap", "sensRent", sc?.rent && !sc.missingRent.length ? sc.rent : null, "Market Rent", rentWhy);
   }
 
   // 12-15. Market canvas -------------------------------------------------

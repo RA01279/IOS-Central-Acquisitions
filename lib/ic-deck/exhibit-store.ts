@@ -6,14 +6,14 @@
 // Documents under the names lib/ic-deck/exhibits.ts reads back.
 
 import { getServiceClient } from "../supabase";
-import { exhibitFileName, alternateFileName, snipFileName, pictureExt, pickExhibits, EXHIBIT_PREFIX, ALTERNATE_PREFIX, SNIP_NAME, type ExhibitSlot } from "./exhibits";
+import { exhibitFileName, alternateFileName, snipFileName, scenariosFileName, pictureExt, pickExhibits, EXHIBIT_PREFIX, ALTERNATE_PREFIX, SNIP_NAME, type ExhibitSlot } from "./exhibits";
 
-export type ExhibitKind = "photo" | "alternate" | "snip";
+export type ExhibitKind = "photo" | "alternate" | "snip" | "scenarios";
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
-const pathPattern = (dealId: string) => new RegExp(`^deals/${dealId}/ic-(exhibit|alternate|snip)-\\d+-[a-f0-9]{8}\\.(jpg|png|xlsx)$`);
+const pathPattern = (dealId: string) => new RegExp(`^deals/${dealId}/ic-(exhibit|alternate|snip|scenarios)-\\d+-[a-f0-9]{8}\\.(jpg|png|xlsx|json)$`);
 
 export async function exhibitUploadSlot(dealId: string, kind: ExhibitKind, ext: string) {
-  const want = kind === "alternate" ? (ext === "xlsx" ? "xlsx" : null) : kind === "snip" ? (ext === "png" ? "png" : null) : ({ png: "png", jpg: "jpg", jpeg: "jpg" } as Record<string, string>)[ext] ?? null;
+  const want = kind === "alternate" ? (ext === "xlsx" ? "xlsx" : null) : kind === "scenarios" ? (ext === "json" ? "json" : null) : kind === "snip" ? (ext === "png" ? "png" : null) : ({ png: "png", jpg: "jpg", jpeg: "jpg" } as Record<string, string>)[ext] ?? null;
   if (!want) throw new Error(kind === "alternate" ? "The alternate hold must be an .xlsx workbook." : "Photos must be JPEG or PNG.");
   const path = `deals/${dealId}/ic-${kind === "photo" ? "exhibit" : kind}-${Date.now()}-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}.${want}`;
   const { data, error } = await getServiceClient().storage.from("documents").createSignedUploadUrl(path);
@@ -50,6 +50,19 @@ export async function registerSnip(dealId: string, version: number, name: string
   }
   const { error } = await db.from("documents").insert({ deal_id: dealId, doc_type: "other", storage_path: path, file_name: snipFileName(version, name), size_bytes: bytes.length, uploaded_by: actorEmail });
   if (error) throw new Error("Could not save the picture to Documents.");
+}
+
+/** Register a scenario run (JSON from excel-scenarios.ps1) for one UW version; checked again when the deck is built. */
+export async function registerScenarios(dealId: string, version: number, path: string, actorEmail: string) {
+  const db = getServiceClient();
+  if (!pathPattern(dealId).test(path) || !path.includes("/ic-scenarios-") || !Number.isInteger(version)) throw new Error("Unknown upload.");
+  const { data: file } = await db.storage.from("documents").download(path);
+  const text = file ? await file.text() : "";
+  let ok = false;
+  try { const j = JSON.parse(text.replace(/^\uFEFF/, "")); ok = j?.version === 1 && Array.isArray(j.results) && text.length < 2_000_000; } catch { ok = false; }
+  if (!ok) { await db.storage.from("documents").remove([path]); throw new Error("Not a scenario run."); }
+  const { error } = await db.from("documents").insert({ deal_id: dealId, doc_type: "other", storage_path: path, file_name: scenariosFileName(version), size_bytes: text.length, uploaded_by: actorEmail });
+  if (error) throw new Error("Could not save the scenario run to Documents.");
 }
 
 /** Register a recalculated alternate-hold workbook (validated when the deck is built). */

@@ -158,8 +158,11 @@ const deckInput = {
 const out = deck.renderIcDeck(deckInput);
 const zip = new PizZip(out);
 const slides = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
-assert.equal(slides.length, 22);
+assert.equal(slides.length, 24);
 assert(zip.file("ppt/slides/slide3.xml").asText().includes("Centerbridge Returns Test"), "Centerbridge test is slide 3, after the Executive Summary");
+// Required sensitivities follow the model's own grids; without an Excel run they are marked placeholders.
+assert(zip.file("ppt/slides/slide13.xml").asText().includes("Hold Period × Exit Cap") && zip.file("ppt/slides/slide13.xml").asText().includes("Exhibit needed"), "hold × exit cap slide, placeholder until the helper runs it");
+assert(zip.file("ppt/slides/slide14.xml").asText().includes("Market Rent × Exit Cap"), "market rent × exit cap slide");
 assert(!/Portfolio Context|Portfolio Breakdown/.test(slides.map((n) => zip.file(n).asText()).join("")), "no portfolio slides (not in the Lathrop reference)");
 const all = slides.map((n) => zip.file(n).asText()).join("");
 for (const n of Object.keys(zip.files).filter((f) => /\.(xml|rels)$/.test(f))) {
@@ -173,7 +176,7 @@ assert(all.includes("Confirm which price IC is approving"), "model vs Hopper pri
 assert(zip.file("ppt/notesSlides/notesSlide2.xml").asText().includes("MODEL CHECKS"), "model checks travel in the notes");
 assert(all.includes("Exhibit needed"), "missing maps become marked placeholders");
 assert.equal(zip.file("ppt/slideLayouts/slideLayout2.xml").asText().includes("100 Example Yard Rd"), true, "footer carries the subject");
-console.log("PASS: model extraction, model checks, hidden sheets ignored, 22-slide render (Lathrop order, Centerbridge at slide 3) with editable financial tables.");
+console.log("PASS: model extraction, model checks, hidden sheets ignored, 24-slide render (Lathrop order, Centerbridge at slide 3, required sensitivities at 13-14) with editable financial tables.");
 
 // ---- photos (deal folder / deck panel) --------------------------------------------
 {
@@ -239,19 +242,19 @@ assert.throws(() => reference.validateReference(sourceBytes, "999 Other Deal Roa
 const retained = new PizZip(deck.renderIcDeck({ ...deckInput, reference: { bytes: sourceBytes, name: "Same deal - Exec Summary.pptx" } }));
 assert.equal(retained.file("ppt/slides/slide7.xml").asText(), oldDeck.file("ppt/slides/slide7.xml").asText(), "source exhibit is preserved byte-for-byte");
 assert(retained.file("ppt/slides/slide7.xml").asText().includes("ORIGINAL_SITE_EXHIBIT"), "exhibit found by its title");
-same(reference.referenceRoles(new PizZip(sourceBytes)), { location: 4, aerial: 5, aerialClose: 6, snapshots: 7, tenant: 8, canvas: 13, canvasOccupancy: 14, canvasTenancy: 15, canvasOwnership: 16, ddBudget: 22 }, "source exhibits located by title");
+same(reference.referenceRoles(new PizZip(sourceBytes)), { location: 4, aerial: 5, aerialClose: 6, snapshots: 7, tenant: 8, canvas: 15, canvasOccupancy: 16, canvasTenancy: 17, canvasOwnership: 18, ddBudget: 24 }, "source exhibits located by title");
 assert(retained.file("ppt/slides/slide3.xml").asText().includes("Centerbridge Returns Test"), "the Centerbridge slide is never replaced by a source exhibit");
 assert(!retained.file("ppt/slides/slide9.xml").asText().includes("OLD_MODEL_DO_NOT_REUSE"), "old model slides never survive a refresh");
 assert(retained.file("ppt/notesSlides/notesSlide7.xml").asText().includes("Same deal - Exec Summary.pptx"), "source snapshot is attributed");
-assert.equal([...retained.file("ppt/presentation.xml").asText().matchAll(/<p:sldId\s/g)].length, 22, "all 22 slides are registered");
-assert(!retained.file("ppt/slides/slide23.xml") && !retained.file("ppt/slides/slide24.xml"), "source slides past the end are removed");
+assert.equal([...retained.file("ppt/presentation.xml").asText().matchAll(/<p:sldId\s/g)].length, 24, "all 24 slides are registered");
+assert(!retained.file("ppt/slides/slide25.xml") && !retained.file("ppt/slides/slide26.xml"), "source slides past the end are removed");
 const rels = retained.file("ppt/_rels/presentation.xml.rels").asText();
-assert(rels.includes('Target="slides/slide22.xml"'), "last slide is linked");
+assert(rels.includes('Target="slides/slide24.xml"'), "last slide is linked");
 if (process.env.IC_TEST_OUTPUT) {
   const { writeFileSync } = await import("node:fs");
   writeFileSync(process.env.IC_TEST_OUTPUT, retained.generate({ type: "nodebuffer" }));
 }
-console.log("PASS: same-property source exhibits preserved, stale financial slides replaced, 22-slide relationship manifest complete.");
+console.log("PASS: same-property source exhibits preserved, stale financial slides replaced, 24-slide relationship manifest complete.");
 
 // ---- route -------------------------------------------------------------------
 {
@@ -298,17 +301,17 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
     assert.equal(ok.status, 200);
     assert.match(ok.headers.get("Content-Type"), /presentationml/);
     const z = new PizZip(ok.body);
-    const lease = z.file("ppt/slides/slide17.xml").asText();
+    const lease = z.file("ppt/slides/slide19.xml").asText();
     assert(lease.includes("Near Lease Rd") && !lease.includes("Far Away Rd"), "comps ranked within the radius");
     assert(lease.includes("$5,000 / AC / mo"), "lease rent shown as quoted with its unit");
     assert(z.file("ppt/slides/slide4.xml").asText().includes("Exhibit needed"), "map failure falls back to a placeholder");
-    assert(!z.file("ppt/slides/slide21.xml").asText().includes("Confirm which price"), "matching offer and model price raise no flag");
+    assert(!z.file("ppt/slides/slide23.xml").asText().includes("Confirm which price"), "matching offer and model price raise no flag");
     assert.equal((await route.POST(req({}), props)).status, 200, "build uses the saved model without selecting a workbook");
     const download = await route.POST(req({ delivery: "vault" }), props);
     assert.equal(download.status, 200);
     assert.equal(download.body.url, "https://storage.example.test/summary.pptx", "large decks download directly from storage");
     assert.equal(persisted[0].deal_id, "d1", "generated artifact belongs to the selected deal");
-    assert.equal(download.body.slides, 22);
+    assert.equal(download.body.slides, 24);
     const prepared = await route.GET({}, { params: Promise.resolve({ id: "00000000-0000-4000-8000-000000000001" }) });
     assert.equal(prepared.status, 200);
     assert.equal(prepared.body.saved.version, 3, "page automatically loads the saved model version");
@@ -344,7 +347,7 @@ console.log("PASS: same-property source exhibits preserved, stale financial slid
   assert(s2.includes("[Analyst: governing") === false && z2.file("ppt/slides/slide8.xml").asText().includes("Example Tenant makes widgets."));
   assert(z2.file("ppt/slides/slide8.xml").asText().includes("do not assert creditworthiness"), "credit stays an analyst item");
   assert(z2.file("ppt/notesSlides/notesSlide2.xml").asText().includes("Source: https://example.gov/zoning"), "draft sources in notes");
-  assert(!z2.file("ppt/slides/slide13.xml").asText().includes("Agent draft"), "empty market section stays a placeholder");
+  assert(!z2.file("ppt/slides/slide15.xml").asText().includes("Agent draft"), "empty market section stays a placeholder");
 
   // Route: the run must be the requester's, for this deal, completed.
   const filters = [];

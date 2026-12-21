@@ -15,6 +15,7 @@
 
 import { excelDate, numberToCol, type CellValue, type Sheet, type Workbook } from "./xlsx-lite";
 import { guardErrors, traceModel, type ModelTrace } from "./trace";
+import { findScenarioInputs, caseWarnings, type ScenarioInputs } from "./scenarios";
 
 export const MODEL_VERSION = "dalfen-uw-v1";
 
@@ -86,6 +87,8 @@ export interface ModelSummary {
   sensitivities: { deal: Grid | null; lp: Grid | null; delayed?: { deal: Grid; lp: Grid }; alternate?: { months: number; source: string; deal: Grid; lp: Grid } };
   /** Headline cells located by label on the Assumptions tab, with their addresses (trace.ts). */
   trace?: ModelTrace;
+  /** Inputs the required sensitivities drive in Excel (hold, exit cap, ARGUS cases). */
+  scenarioInputs?: ScenarioInputs;
   warnings: string[];
 }
 
@@ -354,6 +357,8 @@ export function extractModel(rawBook: Workbook, fileName: string): ModelSummary 
     warnings.push(`Excel errors in the model: ${broken.slice(0, 4).join(", ")}${broken.length > 4 ? ` and ${broken.length - 4} more` : ""}. Those cells read as blank; fix them in Excel and save.`);
   }
 
+  const scenarioInputs = findScenarioInputs(book);
+  warnings.push(...caseWarnings(scenarioInputs));
   return {
     version: MODEL_VERSION,
     source: { fileName, modelDate: book.savedAt ?? null },
@@ -361,6 +366,7 @@ export function extractModel(rawBook: Workbook, fileName: string): ModelSummary 
     modelExhibit: readModelExhibit(book, price, returns.levered.irr, warnings),
     sensitivities: { deal, lp, delayed },
     trace: traceModel(book),
+    scenarioInputs,
     warnings,
   };
 }

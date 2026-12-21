@@ -75,7 +75,7 @@ async function listPictures(folder) {
 export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = true, photos = true }) {
   let stopped = false;
   const call = async (method, body) => {
-    const response = await fetch(new URL("/api/exec-summaries/inputs" + (method === "GET" ? "?pass=2" : ""), base), {
+    const response = await fetch(new URL("/api/exec-summaries/inputs" + (method === "GET" ? "?pass=3" : ""), base), {
       method, redirect: "error", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(body?.action === "done" ? 150000 : 20000),
     });
@@ -86,7 +86,7 @@ export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = 
   };
   const upload = async (dealId, kind, ext, bytes) => {
     const slot = await call("POST", { action: "upload-url", dealId, kind, ext });
-    const type = ext === "png" ? "image/png" : ext === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "image/jpeg";
+    const type = ext === "png" ? "image/png" : ext === "json" ? "application/json" : ext === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "image/jpeg";
     const put = await fetch(slot.signedUrl, { method: "PUT", headers: { "Content-Type": type, "x-upsert": "false" }, body: bytes, signal: AbortSignal.timeout(120000) });
     if (!put.ok) throw new Error(`upload ${put.status}`);
     return slot.path;
@@ -113,6 +113,7 @@ export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = 
       }
     }
     const snips = [];
+    let scenarios = null;
     if (item.model) {
       // One Excel session on a copy: pictures of every snip_ range, then (unless
       // turned off) the other hold length and its sensitivity pictures.
@@ -137,9 +138,21 @@ export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = 
           alternate = { months: Number(hold[2]), path, fileName: item.model.fileName, size: (await stat(altPath)).size };
         }
       } catch (e) { notes.push(`Excel pictures not made: ${e?.message ?? e}`); }
+      // Required sensitivities: Hopper's spec run in Excel on the same downloaded model
+      // (excel-exhibits never saves over it). Base case must reproduce within 1 bp.
+      if (item.scenarioSpec) {
+        try {
+          const input = join(work, "model" + (extname(item.model.fileName) || ".xlsx"));
+          const specPath = join(work, "scenario-spec.json"), outPath = join(work, "scenarios.json");
+          await writeFile(specPath, JSON.stringify(item.scenarioSpec));
+          const r = await powershell("excel-scenarios.ps1", ["-InPath", input, "-SpecPath", specPath, "-OutPath", outPath], 20 * 60000);
+          if (r.code !== 0) notes.push(`Sensitivities not run: ${r.out.split("\n").filter(Boolean).pop() || "unknown error"}`);
+          else scenarios = { path: await upload(item.dealId, "scenarios", "json", await readFile(outPath)) };
+        } catch (e) { notes.push(`Sensitivities not run: ${e?.message ?? e}`); }
+      }
     }
-    const result = await call("POST", { action: "done", pass: 2, dealId: item.dealId, version: item.version, photos: sent, snips, alternate, notes });
-    console.log(`Exec summary inputs for ${item.address}: ${sent.length} photo(s), ${snips.length} Excel picture(s)${alternate ? `, ${alternate.months}-month hold` : ""}${notes.length ? ` (${notes.length} note(s): ${notes.join("; ")})` : ""}${result.rebuilt ? "; deck rebuilt" : ""}.`);
+    const result = await call("POST", { action: "done", pass: 3, dealId: item.dealId, version: item.version, photos: sent, snips, alternate, scenarios, notes });
+    console.log(`Exec summary inputs for ${item.address}: ${sent.length} photo(s), ${snips.length} Excel picture(s)${alternate ? `, ${alternate.months}-month hold` : ""}${scenarios ? ", sensitivities" : ""}${notes.length ? ` (${notes.length} note(s): ${notes.join("; ")})` : ""}${result.rebuilt ? "; deck rebuilt" : ""}.`);
   }
 
   void (async () => {

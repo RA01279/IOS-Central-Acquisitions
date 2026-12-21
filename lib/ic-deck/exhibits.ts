@@ -87,6 +87,21 @@ export async function loadDeckSnips(db: Db, dealId: string, version: number): Pr
   return snips;
 }
 
+// The required sensitivities, recalculated in Excel by the helper from this UW
+// version (scripts/outlook-helper/excel-scenarios.ps1); see scenarios.ts.
+export const SCENARIOS_PREFIX = "IC Scenarios - ";
+export const scenariosFileName = (version: number) => `${SCENARIOS_PREFIX}v${version}.json`;
+/** The latest scenario run for this UW version, as uploaded; null if none. */
+export async function loadScenarioRun(db: Db, dealId: string, version: number): Promise<{ run: unknown; uploadedAt: string | null } | null> {
+  const { data } = await db.from("documents").select("storage_path,file_name,uploaded_at").eq("deal_id", dealId)
+    .eq("file_name", scenariosFileName(version)).order("uploaded_at", { ascending: false }).limit(1);
+  const d = (data ?? [])[0] as Doc | undefined;
+  if (!d) return null;
+  const { data: file } = await db.storage.from("documents").download(d.storage_path);
+  if (!file) return null;
+  try { return { run: JSON.parse((await file.text()).replace(/^\uFEFF/, "")), uploadedAt: d.uploaded_at ?? null }; } catch { return null; }
+}
+
 export interface DeckPhotos {
   cover?: Picture; coverLeft?: Picture; coverRight?: Picture;
   site: Picture[]; tenantLogo?: Picture; tenant: Picture[];

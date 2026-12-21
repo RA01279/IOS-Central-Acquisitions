@@ -5,9 +5,11 @@
 // recalculated in Excel at the other hold length (36 <-> 60 months).
 // GET  -> recently built decks whose UW version hasn't been processed yet, with
 //         a short-lived link to that workbook and the photos already on file.
-// POST { action: "upload-url", dealId, kind: "photo" | "alternate", ext }
+// GET items also carry scenarioSpec (lib/ic-deck/scenarios.ts) when the model has
+//         labeled hold / exit-cap inputs: the helper runs it in Excel.
+// POST { action: "upload-url", dealId, kind: "photo" | "alternate" | "snip" | "scenarios", ext }
 // POST { action: "done", dealId, version, photos: [{ slot, path, fileName }],
-//        alternate?: { months, path, fileName, size }, notes?: string[] }
+//        alternate?: { months, path, fileName, size }, scenarios?: { path }, notes?: string[] }
 //      -> registers the files, records the pass and rebuilds the deck if anything new arrived.
 
 import { NextRequest } from "next/server";
@@ -16,7 +18,9 @@ import { UUID } from "@/lib/agents/catalog";
 import { logDealEvent } from "@/lib/deals";
 import { BUILT_EVENT, INPUTS_EVENT, autoExecSummary } from "@/lib/ic-deck/auto";
 import { EXHIBIT_PREFIX, isSlot } from "@/lib/ic-deck/exhibits";
-import { exhibitUploadSlot, registerPhoto, registerAlternate, registerSnip } from "@/lib/ic-deck/exhibit-store";
+import { exhibitUploadSlot, registerPhoto, registerAlternate, registerSnip, registerScenarios } from "@/lib/ic-deck/exhibit-store";
+import { loadSavedDeckModel } from "@/lib/ic-deck/saved-model";
+import { buildScenarioSpec, type ScenarioSpec } from "@/lib/ic-deck/scenarios";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -24,7 +28,10 @@ export const maxDuration = 120;
 type Ctx = NonNullable<Awaited<ReturnType<typeof workerContext>>>;
 // Pass 2 adds the Excel pictures. A helper that asks for ?pass=2 gets versions done
 // before them again; an older helper (no pass) is never sent the same version twice.
-const INPUTS_PASS = 2;
+// Pass 3 adds the Excel-recalculated sensitivities (scenarioSpec): a ?pass=3 helper
+// gets every recent version again once, to run them.
+const PASSES = [2, 3];
+const passOf = (v: unknown) => (PASSES.includes(Number(v)) ? Number(v) : 1);
 
 /** Deals whose deck this helper's owner built in the last 14 days, with the UW version each was built from. */
 async function recentBuilds({ db, helper }: Ctx, minPass = 1) {
@@ -45,7 +52,7 @@ export async function GET(req: NextRequest) {
   const ctx = await workerContext(req); if (!ctx) return json({ error: "Pairing expired." }, 401);
   const { db } = ctx;
   try {
-    const { latest, processed } = await recentBuilds(ctx, req.nextUrl.searchParams.get("pass") === "2" ? INPUTS_PASS : 1);
+    const { latest, processed } = await recentBuilds(ctx, passOf(req.nextUrl.searchParams.get("pass")));
     const items = [];
     for (const [dealId, version] of latest) {
       if (processed.has(`${dealId}:${version}`)) continue;
@@ -57,7 +64,14 @@ export async function GET(req: NextRequest) {
       const { data: doc } = uw ? await db.from("documents").select("storage_path,file_name").eq("id", uw.excel_document_id).eq("deal_id", dealId).maybeSingle() : { data: null };
       const link = doc ? (await db.storage.from("documents").createSignedUrl(doc.storage_path, 900)).data : null;
       const prop: any = Array.isArray(deal?.properties) ? deal!.properties[0] : deal?.properties;
+      // The sensitivities' cells, found by label in this same UW version.
+      let scenarioSpec: ScenarioSpec | null = null;
+      try {
+        const saved = await loadSavedDeckModel(dealId);
+        if (saved && saved.version === version && saved.model.scenarioInputs) scenarioSpec = buildScenarioSpec(saved.model.scenarioInputs, saved.model.trace).spec;
+      } catch { scenarioSpec = null; }
       items.push({
+        scenarioSpec,
         dealId, version, address: prop?.address ?? null, city: prop?.city ?? null,
         model: link ? { url: link.signedUrl, fileName: doc!.file_name ?? "model.xlsx" } : null,
         photosOnFile: (photos ?? []).map((p: any) => p.file_name as string),
@@ -78,7 +92,7 @@ export async function POST(req: NextRequest) {
   if (!latest.has(body.dealId)) return json({ error: "Unknown deal." }, 404);
   try {
     if (body.action === "upload-url") {
-      const kind = body.kind === "alternate" ? "alternate" : body.kind === "snip" ? "snip" : "photo";
+      const kind = body.kind === "alternate" ? "alternate" : body.kind === "snip" ? "snip" : body.kind === "scenarios" ? "scenarios" : "photo";
       return json(await exhibitUploadSlot(body.dealId, kind, String(body.ext ?? "").toLowerCase()));
     }
     if (body.action !== "done" || !Number.isInteger(body.version)) return json({ error: "Unknown action." }, 400);
@@ -100,8 +114,12 @@ export async function POST(req: NextRequest) {
       try { await registerAlternate(body.dealId, Number(alt.months), body.version, alt.path, String(alt.fileName ?? "model.xlsx").slice(0, 200), Number(alt.size) || 0, helper.owner_email); added++; }
       catch (e) { errors.push(`alternate hold: ${(e as Error).message}`); }
     }
+    if (body.scenarios && typeof body.scenarios.path === "string") {
+      try { await registerScenarios(body.dealId, body.version, body.scenarios.path, helper.owner_email); added++; }
+      catch (e) { errors.push(`scenarios: ${(e as Error).message}`); }
+    }
     const notes = (Array.isArray(body.notes) ? body.notes : []).filter((n: unknown) => typeof n === "string").slice(0, 10).map((n: string) => n.slice(0, 300));
-    await logDealEvent(body.dealId, INPUTS_EVENT, { version: body.version, pass: body.pass === INPUTS_PASS ? INPUTS_PASS : 1, added, snips, alternateMonths: alt ? Number(alt.months) || null : null, notes, errors }, helper.owner_email);
+    await logDealEvent(body.dealId, INPUTS_EVENT, { version: body.version, pass: passOf(body.pass), added, snips, alternateMonths: alt ? Number(alt.months) || null : null, notes, errors }, helper.owner_email);
     // New photos or a recalculated hold: rebuild so the deck (and its F: drive copy) has them.
     const rebuilt = added ? await autoExecSummary(body.dealId, helper.owner_email, "inputs_ready") : null;
     return json({ ok: true, added, errors, rebuilt });
