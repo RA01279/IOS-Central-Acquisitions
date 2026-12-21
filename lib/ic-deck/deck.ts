@@ -198,6 +198,14 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.notes.push(`${title} — agent draft (IC deck narrative, ${narrative!.runAt || "date unknown"}). Verify each point against its source before circulating.`);
     s.notes.push(...sec.sources.map((x) => "Source: " + x), ...sec.unverified.map((x) => "Unverified: " + x));
   };
+  // Externally sourced credit claims carry their sources on the slide and a verify flag.
+  const creditSourceLine = (s: SlideBuilder) => {
+    const sec = drafted("tenantCredit");
+    if (!sec) return;
+    const hosts = [...new Set(sec.sources.map((x) => { try { return new URL(x.match(/https?:\/\/\S+/)?.[0] ?? "").hostname.replace(/^www\./, ""); } catch { return x.slice(0, 40); } }))].slice(0, 4);
+    s.text([{ runs: [{ text: `Credit sources: ${hosts.join("; ") || "see notes"}. `, color: MUTED }, { text: "Verify against tenant financials before IC.", color: "B4541A", bold: true }] }], { x: 0.3, y: 6.88, w: 8.8, h: 0.24 }, { size: 7, autofit: false });
+    missing.push("Tenant credit: drafted from public sources only; verify against tenant financials, guaranty and security deposit.");
+  };
   // The Centerbridge slide is drawn when the deck reaches CENTERBRIDGE_SLIDE, so
   // that one constant sets its position (renderCenterbridge is hoisted below).
   let centerbridgeDrawn = false;
@@ -431,7 +439,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const s4 = slide("Aerial Overview", "aerial");
     mapOrPlaceholder(s4, "aerial", "Aerial of the subject with highway access annotated.", { x: 0.3, y: 1.42, w: 9.4, h: 5.0 });
     const hw = input.site?.highway;
-    s4.text([hw ? { runs: [{ text: hw.caption, bold: true, color: NAVY }] } : OPEN("annotate nearest highway / interchange and drive time")], { x: 0.3, y: 6.47, w: 9.4, h: 0.45 }, { size: 10 });
+    s4.text([hw ? { runs: [{ text: hw.caption, bold: true, color: NAVY }, { text: "  Source: Census TIGERweb; Google Routes drive time, no traffic. ", color: MUTED, size: 7.5 }, { text: "Verify", color: "B4541A", bold: true, size: 7.5 }] } : OPEN("annotate nearest highway / interchange and drive time")], { x: 0.3, y: 6.47, w: 9.4, h: 0.45 }, { size: 10 });
     if (hw) s4.notes.push(hw.source, "Map: H = closest point of the highway (white route); R = nearest on-ramp (yellow route).");
     const s5 = slide("Aerial Snapshot", "aerialClose");
     mapOrPlaceholder(s5, "aerialClose", "Close aerial of the site with the yard outlined.", { x: 0.3, y: 1.42, w: 9.4, h: 5.0 });
@@ -475,6 +483,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       s.notes.push("Lease terms are on the Market Leasing Assumptions rent roll (slide 9).");
       noteDraft(s, "tenant", "Tenant Overview");
       noteDraft(s, "tenantCredit", "Tenant Credit (public information)");
+      creditSourceLine(s);
     } else {
     s.text([
       ...(t ? [{ runs: [{ text: tenants.join(", ") || "Tenant", bold: true, color: NAVY }, DRAFT_TAG] } as Para, ...t.bullets.slice(0, credit ? 4 : 5).map((b): Para => ({ runs: [{ text: b }], bullet: true }))]
@@ -488,6 +497,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     s.notes.push(source + ": Rent Roll.");
     noteDraft(s, "tenant", "Tenant Overview");
     noteDraft(s, "tenantCredit", "Tenant Credit (public information)");
+    creditSourceLine(s);
     }
   }
 
@@ -1052,6 +1062,12 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   }
   for (const s of slides) {
     const retained = input.reference && !generatedOnly.has(s) ? sourceSlides.get(sourceRoles[s.role] ?? -1) : undefined;
+    // Placeholder boxes left on a generated slide go to the missing-items report.
+    if (!retained && s.openItems.length) {
+      const counts = new Map<string, number>();
+      for (const what of s.openItems) counts.set(what, (counts.get(what) ?? 0) + 1);
+      missing.push(`Slide ${s.number}${s.titleText ? ` (${s.titleText})` : ""}: ${[...counts].map(([w, n]) => n > 1 ? `${w.replace(/\.$/, "")} (x${n})` : w).join(" ")}`);
+    }
     if (retained && input.reference) {
       // Keep the entire original slide: pictures, crops, groups, tables,
       // embedded workbooks and fonts remain intact and editable.

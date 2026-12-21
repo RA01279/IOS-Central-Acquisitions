@@ -50,6 +50,9 @@ export class SlideBuilder {
 
   /** What the slide is ("mla", "sensitivity", "tenant", ...): styling and source-exhibit retention key off this, not the position. */
   role = "";
+  titleText = "";
+  /** Exhibits this slide is missing (one per placeholder box). */
+  openItems: string[] = [];
   constructor(readonly number: number, private readonly underwritingFormat = false) {}
 
   /** lineWidth is in points (the outline is drawn only when `line` is set). */
@@ -70,6 +73,7 @@ export class SlideBuilder {
 
   /** The navy "> Title" band the Golden Spike deck uses on every body slide. */
   title(title: string) {
+    this.titleText = title;
     if (this.underwritingFormat) {
       this.rect({ x: 0, y: 0.8, w: 10, h: 0.47 }, "10243A");
       this.text("> " + title, { x: 0.33, y: 0.8, w: 9.4, h: 0.47 }, { size: 17, color: "FFFFFF", bold: true, anchor: "ctr" });
@@ -149,6 +153,7 @@ export class SlideBuilder {
     this.rect(b, "F4F5F7", "C9CED6");
     this.text([{ runs: [{ text: "Exhibit needed", bold: true, color: MUTED, size: 12 }], align: "ctr" }, { runs: [{ text: what, color: MUTED, size: 10 }], align: "ctr" }], { x: b.x + 0.2, y: b.y, w: b.w - 0.4, h: b.h }, { anchor: "ctr" });
     this.notes.push(`Open item: ${what}`);
+    this.openItems.push(what);
   }
 
   pageNumber() {
