@@ -27,7 +27,11 @@ export const RENT_STEPS_PCT = [-10, -5, 0, 5, 10];
 export const BASE_TOLERANCE = 0.0001;
 
 export interface ArgusCase { name: string; tenant: string | null; area: number | null; marketRent: number | null }
+/** A price × exit cap data table's place in the workbook: header row of caps, price keys in keyCol, cells from firstCol. */
+export interface GridAt { sheet: string; headerRow: number; keyCol: number; firstCol: number; rows: number; cols: number }
 export interface ScenarioInputs {
+  /** The model's price × exit cap data tables (deal and LP), read again in Excel at each grid hold. */
+  grids?: { deal: GridAt; lp: GridAt; prices: number[]; caps: number[] } | null;
   hold: { refs: string[]; base: number } | null;
   exitCap: { ref: string; base: number } | null;
   caseSwitch: { ref: string; value: string } | null;
@@ -113,6 +117,12 @@ export interface ScenarioSpec {
   outputs: Partial<Record<OutputKey, string>>;
   caseSlot?: { switch: string; slot: string; prefixes: string[] };
   scenarios: Array<{ id: string; set: Record<string, number | string> }>;
+  /**
+   * Price × exit cap grids at each of these holds. The model's data tables (deal, lp) only
+   * locate the TABLE() input cells and are cleared in the copy: their axes are formulas of
+   * those same input cells, so Excel's own tables come out wrong. Each cell is a scenario.
+   */
+  grids?: { holds: number[]; deal: GridAt; lp: GridAt; prices: number[]; caps: number[] };
 }
 
 const bpsId = (b: number) => (b === 0 ? "c0" : `c${b > 0 ? "p" : "m"}${Math.abs(b)}`);
@@ -124,6 +134,7 @@ export function holdSteps(base: number) {
 }
 
 /** Null when the model lacks a labeled hold or exit cap input (the reason is in `why`). */
+export const gridAlternate = (base: number) => (base === 60 ? 36 : 60);
 export function buildScenarioSpec(inp: ScenarioInputs, trace: ModelTrace | undefined): { spec: ScenarioSpec | null; why: string | null } {
   if (!inp.hold) return { spec: null, why: "Pro Forma has no typed \"Month of Sale\" / \"Capitalized NOI\" cells" };
   if (!inp.exitCap) return { spec: null, why: "Pro Forma has no typed \"Exit Cap\" cell in the disposition block" };
@@ -140,6 +151,8 @@ export function buildScenarioSpec(inp: ScenarioInputs, trace: ModelTrace | undef
     for (const b of CAP_STEPS_BPS) scenarios.push({ id: rentId(p, b), set: { case: rentCase(p)!.name, exitCap: cap(b) } });
   }
   const spec: ScenarioSpec = { version: 1, inputs: { hold: inp.hold.refs, exitCap: [inp.exitCap.ref] }, outputs, scenarios };
+  // Slide 12: the base hold and the other of 60 / 36 months (60 for any other base).
+  if (inp.grids) spec.grids = { holds: [inp.hold.base, gridAlternate(inp.hold.base)], ...inp.grids };
   if (inp.rentCases.length && inp.caseSwitch) spec.caseSlot = { switch: inp.caseSwitch.ref, slot: "Upside", prefixes: ["Argus - ", "Lease Audit - ", "MLA - "] };
   return { spec, why: null };
 }
@@ -151,6 +164,8 @@ export interface ScenarioRun {
   seconds?: number;
   base: { saved: Partial<Record<OutputKey, number | null>>; recalculated: Partial<Record<OutputKey, number | null>> };
   results: Array<{ id: string; outputs: Partial<Record<OutputKey, number | null>> }>;
+  /** Price × exit cap grids: cells[price][cap], each recalculated in Excel with that price, cap and hold. */
+  grids?: Array<{ hold: number; prices: number[]; caps: number[]; cells: Array<Array<Partial<Record<OutputKey, number | null>>>> }>;
 }
 
 export function parseScenarioRun(raw: unknown): ScenarioRun | null {
@@ -223,5 +238,46 @@ export function scenarioTables(inp: ScenarioInputs, run: ScenarioRun, trace: Mod
   } : null;
   if (missingIds.length) problems.push(`The scenario run is missing ${missingIds.length} scenario(s): ${missingIds.slice(0, 5).join(", ")}${missingIds.length > 5 ? "…" : ""}.`);
   const missingRent = RENT_STEPS_PCT.filter((p) => p !== 0 && !inp.rentCases.some((r) => r.pct === p));
-  return { hold: holdTable, rent: rentTable, missingRent, problems };
+  return { hold: holdTable, rent: rentTable, missingRent, priceGrids: priceGrids(inp, run, problems, trace?.purchasePrice?.value ?? null), problems };
+}
+
+// ---- price × exit cap tables (slide 12) ------------------------------------------
+export interface PriceGrid { rowLabel: string; colLabel: string; title: string; cols: number[]; rows: Array<{ key: number; cells: string[] }> }
+export interface PriceGrids { base: { months: number; deal: PriceGrid; lp: PriceGrid }; alternate: { months: number; deal: PriceGrid; lp: PriceGrid } | null }
+
+/** The template's cell text: "25.3% / 2.9x". */
+export const gridText = (irr: number | null | undefined, em: number | null | undefined) =>
+  irr == null || em == null ? "—" : `${(irr * 100).toFixed(1)}% / ${em.toFixed(1)}x`;
+
+/**
+ * The run's price × exit cap grids as slide tables. At the base hold, the cell at the
+ * model's price and exit cap must be the model's base case within 1 bp; a grid that
+ * fails, or has holes, is a build problem and is never shown.
+ */
+export function priceGrids(inp: ScenarioInputs, run: ScenarioRun, problems: string[], price?: number | null): PriceGrids | null {
+  if (!run.grids?.length || !inp.hold || !inp.exitCap) return null;
+  const made = (g: NonNullable<ScenarioRun["grids"]>[number], irr: "dealIrr" | "lpIrr", em: "dealEm" | "lpEm", title: string): PriceGrid => ({
+    title, rowLabel: "Purchase price", colLabel: "Exit cap", cols: g.caps.map(Number),
+    rows: g.prices.map((p, i) => ({ key: Number(p), cells: g.caps.map((_, j) => gridText(g.cells[i]?.[j]?.[irr], g.cells[i]?.[j]?.[em])) })),
+  });
+  const at = (months: number) => run.grids!.find((g) => Number(g.hold) === months);
+  const base = at(inp.hold.base);
+  if (!base) { problems.push(`The scenario run has no ${inp.hold.base}-month price × exit cap grid.`); return null; }
+  for (const g of run.grids) {
+    const holes = g.cells.flat().filter((c) => [c?.dealIrr, c?.dealEm, c?.lpIrr, c?.lpEm].some((v) => v == null)).length;
+    if (g.cells.length !== g.prices.length || g.cells.some((r) => r.length !== g.caps.length) || holes) problems.push(`The ${g.hold}-month price × exit cap grid is incomplete (${holes} cell(s) without a result).`);
+  }
+  const col = base.caps.findIndex((c) => Math.abs(Number(c) - inp.exitCap!.base) < 1e-6);
+  const row = price == null ? -1 : base.prices.findIndex((p) => Math.abs(Number(p) - price) < 1);
+  if (col < 0 || row < 0) problems.push(`The ${inp.hold.base}-month price × exit cap grid has no cell at the model's price and ${pct(inp.exitCap.base)} exit cap.`);
+  else {
+    const c = base.cells[row]?.[col] ?? {}, b = run.base.recalculated;
+    for (const k of ["dealIrr", "dealEm", "lpIrr", "lpEm"] as const) {
+      const v = c[k], want = b[k];
+      if (v == null || want == null || Math.abs(v - want) > BASE_TOLERANCE) problems.push(`The price × exit cap grid's base cell ${k} is ${v ?? "blank"} but the model's base case is ${want ?? "blank"} (over 1 bp).`);
+    }
+  }
+  const alt = at(gridAlternate(inp.hold.base));
+  const pair = (g: NonNullable<ScenarioRun["grids"]>[number]) => ({ deal: made(g, "dealIrr", "dealEm", "Deal-level returns (IRR / multiple)"), lp: made(g, "lpIrr", "lpEm", "LP returns (IRR / multiple)") });
+  return { base: { months: inp.hold.base, ...pair(base) }, alternate: alt ? { months: Number(alt.hold), ...pair(alt) } : null };
 }

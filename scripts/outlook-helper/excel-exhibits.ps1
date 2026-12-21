@@ -105,7 +105,8 @@ try {
     }
     $base = [int]$sale.Value2
     if ($base -eq 60) { $alt = 36 } elseif ($base -eq 36) { $alt = 60 } else { Write-Output "SKIPHOLD base hold is $base months"; return }
-    $sale.Value2 = $alt; $cap.Value2 = $alt
+    # Capitalized NOI keeps its offset from the sale month (60 / 66 -> 36 / 42).
+    $cap.Value2 = $alt + ([double]$cap.Value2 - [double]$sale.Value2); $sale.Value2 = $alt
     $xl.Calculation = -4105                       # automatic, data tables included
     $xl.CalculateFullRebuild()
     if ([int]$sale.Value2 -ne $alt) { throw "The hold change did not stick." }

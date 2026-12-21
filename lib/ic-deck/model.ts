@@ -15,7 +15,7 @@
 
 import { excelDate, numberToCol, type CellValue, type Sheet, type Workbook } from "./xlsx-lite";
 import { guardErrors, traceModel, type ModelTrace } from "./trace";
-import { findScenarioInputs, caseWarnings, type ScenarioInputs } from "./scenarios";
+import { findScenarioInputs, caseWarnings, type ScenarioInputs, type GridAt } from "./scenarios";
 
 export const MODEL_VERSION = "dalfen-uw-v1";
 
@@ -28,6 +28,8 @@ export interface Grid {
   colLabel: string;
   cols: number[];
   rows: Array<{ key: number; cells: string[] }>;
+  /** Where the grid sits in the workbook (1-based), so Excel can read it again after a recalculation. */
+  at?: GridAt;
 }
 export interface RentRollRow {
   tenant: string;
@@ -305,12 +307,12 @@ export function extractModel(rawBook: Workbook, fileName: string): ModelSummary 
       const lo = above && irrOf(above.cells[col]), hi = below && irrOf(below.cells[col]);
       if (lo == null || hi == null) { warnings.push(`The ${name} sensitivity doesn't span the $${price.toLocaleString("en-US")} price, so it can't be checked against the base case.`); return; }
       if (expected.irr! < Math.min(lo, hi) - 0.001 || expected.irr! > Math.max(lo, hi) + 0.001) {
-        warnings.push(`The ${name} sensitivity brackets $${price.toLocaleString("en-US")} between ${above!.cells[col]} and ${below!.cells[col]}, but the base case is ${want}. Recalculate the data tables in Excel (F9) and save before building the deck.`);
+        warnings.push(`The ${name} sensitivity brackets $${price.toLocaleString("en-US")} between ${above!.cells[col]} and ${below!.cells[col]}, but the base case is ${want}. The template's data tables take their price and cap axes from their own input cells, so even a recalculated (F9) table can be wrong; the deck uses the grids the Hopper helper recalculates in Excel, cell by cell.`);
       }
       return;
     }
     if (!cellShows(row.cells[col], expected)) {
-      warnings.push(`The ${name} sensitivity shows ${row.cells[col]} at the base price and exit cap, but the model's base case is ${want}. Recalculate the data tables in Excel (F9) and save before building the deck.`);
+      warnings.push(`The ${name} sensitivity shows ${row.cells[col]} at the base price and exit cap, but the model's base case is ${want}. The template's data tables take their price and cap axes from their own input cells, so even a recalculated (F9) table can be wrong; the deck uses the grids the Hopper helper recalculates in Excel, cell by cell.`);
     }
   };
   checkGrid(deal, returns.levered, "deal-level");
@@ -358,6 +360,8 @@ export function extractModel(rawBook: Workbook, fileName: string): ModelSummary 
   }
 
   const scenarioInputs = findScenarioInputs(book);
+  // The model's own axis (purchase prices down, exit caps across), as Excel last showed it.
+  if (deal?.at && lp?.at) scenarioInputs.grids = { deal: deal.at, lp: lp.at, prices: deal.rows.map((r) => r.key), caps: deal.cols };
   warnings.push(...caseWarnings(scenarioInputs));
   return {
     version: MODEL_VERSION,
@@ -568,7 +572,7 @@ function readGrid(pf: Sheet | null, title: RegExp, name: string): Grid | null {
       if (key === null) break;
       rows.push({ key, cells: cols.map((_, i) => str(pf.at(rr, 3 + i)) ?? "—") });
     }
-    return rows.length ? { title: name, rowLabel: "Purchase price", colLabel: "Exit cap", cols, rows } : null;
+    return rows.length ? { title: name, rowLabel: "Purchase price", colLabel: "Exit cap", cols, rows, at: { sheet: pf.name, headerRow: r, keyCol: 2, firstCol: 3, rows: rows.length, cols: cols.length } } : null;
   }
   return null;
 }

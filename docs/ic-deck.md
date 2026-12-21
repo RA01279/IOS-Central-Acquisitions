@@ -70,6 +70,8 @@ Every deck has hold period × exit cap (the base hold, 12 months shorter and lon
 
 Market rent reaches the model's cash flow only through the pasted ARGUS run, so Excel cannot flex it. For the rent table the analyst pastes the ARGUS runs at each rent case as tabs `Argus - Rent -10%`, `Lease Audit - Rent -10%` and `MLA - Rent -10%` (likewise −5%, +5%, +10%). The helper swaps each trio into the model's Upside slot, recalculates and restores it. Until then slide 14 lists the runs it needs. Upside/Downside ARGUS tabs left over from another property are reported as model warnings.
 
+**Slide 12, price × exit cap at 60 and 36 months.** The template's Excel data tables (`=TABLE(F168,F33)` on Pro Forma) take their axis values from formulas of their own input cells, and the model calculates iteratively. Their results are wrong even after F9: Haygood's saved table showed 42.9% at the base cell against a 25.34% model, and a forced recalculation gave 0.0% across a whole grid. So the same pass runs each grid cell as a scenario instead. It sets the price and exit cap the table names, at the base hold and the other of 60 / 36 months, on the model's own axis. The tables are cleared in the scratch copy. The base cell must equal the model within 1 bp. These grids replace the saved tables and their pictures on slide 12.
+
 The helper runs this as pass 3 of `exec-inputs.mjs` (about 2 minutes for 15 scenarios). The PC running the helper needs the updated helper.
 
 ## Tie-out, missing items and deck form

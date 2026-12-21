@@ -148,7 +148,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
     else if (run && inputs) {
       const t = scenarioTables(inputs, run, model.trace, centerbridge);
       if (t.problems.length) throw new BuildError(422, `The deck was not built: the Excel sensitivity run doesn't match the model. ${t.problems.join(" ")}`);
-      scenarios = { hold: t.hold, rent: t.rent, missingRent: t.missingRent, engine: run.engine, ranAt: saved?.uploadedAt ?? null };
+      scenarios = { hold: t.hold, rent: t.rent, missingRent: t.missingRent, engine: run.engine, ranAt: saved?.uploadedAt ?? null, priceGrids: t.priceGrids };
     } else if (inputs) scenarios = { hold: null, rent: null, missingRent: inputs.rentCases.length ? [] : [-10, -5, 5, 10], engine: null, ranAt: null };
   }
   let reference: { bytes: Uint8Array; name: string } | undefined;

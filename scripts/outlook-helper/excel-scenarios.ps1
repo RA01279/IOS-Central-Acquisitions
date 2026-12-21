@@ -55,6 +55,13 @@ try {
       $base[$p.Name] = @($cells | ForEach-Object { $_.Value2 })
     }
 
+    # An input with several cells (hold: Month of Sale, Capitalized NOI) moves them together and
+    # keeps the model's own offsets: Haygood sells at 60 and capitalizes from 66, so 36 -> 36 / 42.
+    function Set-Input([string]$name, [double]$value) {
+      $refs = @($spec.inputs.$name)
+      for ($j = 0; $j -lt $refs.Count; $j++) { (Get-Cell $wb $refs[$j]).Value2 = $value + ($base[$name][$j] - $base[$name][0]) }
+    }
+
     # 2. Base case: the saved outputs, then a full recalculation of the untouched workbook.
     $saved = Read-Outputs $wb
     $xl.CalculateFull()
@@ -65,6 +72,31 @@ try {
       if ([math]::Abs($saved[$k] - $recalc[$k]) -gt 0.0001) { $drift += "$k saved $($saved[$k]) recalculated $($recalc[$k])" }
     }
     if ($drift.Count) { throw "BASE The recalculated base case differs from the saved model by more than 1 bp: $($drift -join '; ')" }
+
+    # Price x exit cap grids: the model's data tables name their input cells in TABLE(row input,
+    # column input), here exit cap across and price down. Their axes are formulas of those same
+    # cells, so Excel's tables come out wrong (and they recalculate on every pass). In this
+    # unsaved copy they are cleared, and each grid cell is run as a scenario below.
+    $priceCell = $null; $capCell = $null
+    if ($spec.grids) {
+      foreach ($k in "deal", "lp") {
+        $at = $spec.grids.$k
+        $first = $wb.Worksheets.Item([string]$at.sheet).Cells.Item([int]$at.headerRow + 1, [int]$at.firstCol)
+        if ($first.Formula -notmatch '^=TABLE\(\s*(\$?[A-Z]{1,3}\$?\d+)\s*,\s*(\$?[A-Z]{1,3}\$?\d+)\s*\)$') { throw "GRID $k at $($at.sheet)!$($first.Address($false, $false)) is not an Excel data table ($($first.Formula))" }
+        $c = $first.Worksheet.Range($matches[1]); $p = $first.Worksheet.Range($matches[2])
+        if ($capCell -and ($capCell.Address() -ne $c.Address() -or $priceCell.Address() -ne $p.Address())) { throw "GRID the deal and LP tables use different input cells" }
+        $capCell = $c; $priceCell = $p
+        $first.CurrentArray.ClearContents() | Out-Null
+      }
+      foreach ($c in $capCell, $priceCell) {
+        if ($c.HasFormula -or -not ($c.Value2 -is [double])) { throw "GRID input $($c.Worksheet.Name)!$($c.Address($false, $false)) is not a typed number ($($c.Formula))" }
+      }
+      $xl.Calculate()
+      $cleared = Read-Outputs $wb
+      foreach ($k in $saved.Keys) {
+        if ($null -ne $saved[$k] -and $null -ne $cleared[$k] -and [math]::Abs($saved[$k] - $cleared[$k]) -gt 0.0001) { throw "GRID clearing the data tables changed $k ($($cleared[$k]) vs $($saved[$k]))" }
+      }
+    }
 
     # Case slot: remember the slot tabs and the switch so they can be put back.
     $slotSaved = @{}; $switchCell = $null; $switchBase = $null; $currentCase = $null
@@ -106,7 +138,7 @@ try {
       if ($caseName) { if (-not $spec.caseSlot) { throw "CASE scenario $($s.id) needs spec.caseSlot" }; Use-Case $caseName } else { Reset-Case }
       foreach ($p in $s.set.PSObject.Properties) {
         if ($p.Name -eq "case") { continue }
-        foreach ($ref in @($spec.inputs.($p.Name))) { (Get-Cell $wb $ref).Value2 = [double]$p.Value }
+        Set-Input $p.Name ([double]$p.Value)
       }
       $xl.Calculate()
       $results += [ordered]@{ id = $s.id; outputs = (Read-Outputs $wb) }
@@ -123,13 +155,42 @@ try {
       if ($null -ne $saved[$k] -and $null -ne $after[$k] -and [math]::Abs($saved[$k] - $after[$k]) -gt 0.0001) { throw "RESTORE $k did not return to base after the scenarios ($($after[$k]) vs $($saved[$k]))" }
     }
 
+    # 4. Price x exit cap grids (slide 12) at each requested hold, on the model's own axis.
+    $grids = @()
+    if ($spec.grids) {
+      $holdRefs = @($spec.inputs.hold)
+      $price0 = $priceCell.Value2; $cap0 = $capCell.Value2
+      foreach ($h in @($spec.grids.holds)) {
+        Set-Input "hold" ([double]$h)
+        $cells = @()
+        foreach ($pr in @($spec.grids.prices)) {
+          $row = @()
+          foreach ($cp in @($spec.grids.caps)) {
+            $priceCell.Value2 = [double]$pr; $capCell.Value2 = [double]$cp
+            $xl.Calculate()
+            $o = Read-Outputs $wb
+            $row += ,([ordered]@{ dealIrr = $o["dealIrr"]; dealEm = $o["dealEm"]; lpIrr = $o["lpIrr"]; lpEm = $o["lpEm"] })
+          }
+          $cells += ,$row
+        }
+        $grids += [ordered]@{ hold = [int]$h; prices = @($spec.grids.prices); caps = @($spec.grids.caps); cells = $cells }
+      }
+      $priceCell.Value2 = $price0; $capCell.Value2 = $cap0
+      for ($j = 0; $j -lt $holdRefs.Count; $j++) { (Get-Cell $wb $holdRefs[$j]).Value2 = $base["hold"][$j] }
+      $xl.Calculate()
+      $after = Read-Outputs $wb
+      foreach ($k in $saved.Keys) {
+        if ($null -ne $saved[$k] -and $null -ne $after[$k] -and [math]::Abs($saved[$k] - $after[$k]) -gt 0.0001) { throw "RESTORE $k did not return to base after the price grids ($($after[$k]) vs $($saved[$k]))" }
+      }
+    }
+
     $out = [ordered]@{
       version = 1; engine = "Excel $($xl.Version)"; seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
       base = [ordered]@{ saved = $saved; recalculated = $recalc }
-      inputs = $base; results = $results
+      inputs = $base; results = $results; grids = $grids
     }
-    $out | ConvertTo-Json -Depth 8 | Set-Content -Path $OutPath -Encoding utf8
-    Write-Output "SCENARIOS $($results.Count) in $($out.seconds)s"
+    $out | ConvertTo-Json -Depth 10 | Set-Content -Path $OutPath -Encoding utf8
+    Write-Output "SCENARIOS $($results.Count), price grids at $($grids.Count) hold(s), in $($out.seconds)s"
   } finally { $wb.Close($false) }
 } finally {
   $xl.Quit()

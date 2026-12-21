@@ -16,7 +16,7 @@ import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, OWNER_RULE, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
 import { TieOut } from "./tieout";
-import type { ScenarioTable } from "./scenarios";
+import type { ScenarioTable, PriceGrids } from "./scenarios";
 import { zoningState, ddBudget, DALFEN_SHARE, PARTNER_SHARE, PARTNER_NAME, type IcDeckFormInputs } from "./form-inputs";
 import type { TaxSummary } from "../property-taxes/summary";
 import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
@@ -86,7 +86,7 @@ export interface IcDeckInput {
   /** Centerbridge returns test inputs saved on the deal; blank IRR and WALT come from the model. */
   centerbridge?: CenterbridgeInputs | null;
   /** Required sensitivities recalculated in Excel (scenarios.ts); why = reason they are unavailable. */
-  scenarios?: { hold: ScenarioTable | null; rent: ScenarioTable | null; missingRent: number[]; engine: string | null; ranAt: string | null; why?: string | null } | null;
+  scenarios?: { hold: ScenarioTable | null; rent: ScenarioTable | null; missingRent: number[]; engine: string | null; ranAt: string | null; why?: string | null; priceGrids?: PriceGrids | null } | null;
   /** Deal form fields for the deck (zoning, ...); see form-inputs.ts. */
   form?: IcDeckFormInputs | null;
   /** Filled during the build: items the deck needs and doesn't have yet. */
@@ -633,7 +633,16 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
 
   // 11. Sensitivities ----------------------------------------------------
   const sens = input.snips ?? {};
-  if (sens.snip_sensitivity_1 && sens.snip_sensitivity_2) {
+  // Price × exit cap tables recalculated in Excel at the base hold and the other of 60 / 36
+  // months (scenarios.ts): current even when the saved workbook's data tables are stale, so
+  // they replace both the cached grids and the pictures of them.
+  const pg = input.scenarios?.priceGrids ?? null;
+  const sm: typeof m = pg ? {
+    ...m,
+    warnings: m.warnings.filter((w) => !(/sensitivity|data tables/i.test(w) && !/uses the price/i.test(w))),
+    sensitivities: { ...m.sensitivities, deal: pg.base.deal, lp: pg.base.lp, alternate: pg.alternate ? { months: pg.alternate.months, source: "Excel recalculation", deal: pg.alternate.deal, lp: pg.alternate.lp } : undefined },
+  } : m;
+  if (!pg && sens.snip_sensitivity_1 && sens.snip_sensitivity_2) {
     // The master's layout: three rows of paired Excel pictures (deal | LP).
     const s = slide("Sensitivity Analysis – Base Case", "sensitivity");
     const baseMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
@@ -669,7 +678,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     }
     s.notes.push(source + ": Excel pictures of the model's sensitivity ranges (the other hold recalculated in Excel by the Hopper helper, on a copy).");
   } else {
+    const m = sm;
     const s = slide("Sensitivity Analysis – Base Case", "sensitivity");
+    if (pg) s.notes.push(`Price × exit cap tables: each cell is the workbook recalculated in ${input.scenarios?.engine ?? "Excel"} by the Hopper helper (on a copy) with that purchase price and exit cap, at ${pg.base.months}${pg.alternate ? ` and ${pg.alternate.months}` : ""} months. The template's own data tables are not used: their axes are formulas of their own input cells, so Excel returns wrong values for them. The cell at the model's price and exit cap was checked against the model's IRR and multiple.`);
     const grids = [m.sensitivities.deal, m.sensitivities.lp];
     const sensitivityChecks = m.warnings.filter(w => /sensitivity|data tables/i.test(w) && !/uses the price/i.test(w));
     const holdMonths = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
@@ -696,7 +707,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     });
     {
       const alternate = m.sensitivities.alternate;
-      const alternateTitle = holdMonths === 36 ? "60-Month Hold" : holdMonths === 60 ? "36-Month Hold" : "Alternate Hold";
+      const alternateTitle = alternate ? `${alternate.months}-Month Hold` : holdMonths === 36 ? "60-Month Hold" : holdMonths === 60 ? "36-Month Hold" : "Alternate Hold";
       const section = (title: string, y: number, pair: typeof alternate | typeof m.sensitivities.delayed, delayed: boolean) => {
         s.text(!pair && !delayed ? "Other Hold Periods" : title, { x: 0.4, y, w: 9.2, h: 0.24 }, { size: 11, bold: true, color: NAVY });
         if (!pair) {
@@ -748,8 +759,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const where = highlightedBase ? `Shaded: the ${usd(price)} base price at the ${pct(m.yields.exitCap, 2)} base exit cap.`
       : !sensitivityChecks.length && below && above && !g0?.rows.some(r => Math.abs(r.key - price!) < 1) ? `The ${usd(price)} base price falls between the ${millions(below.key)} and ${millions(above.key)} rows; base case is ${pct(m.returns.levered.irr)} / ${mult(m.returns.levered.multiple)} (deal), ${pct(m.returns.lp.irr)} / ${mult(m.returns.lp.multiple)} (LP).`
       : `Base case: ${pct(m.returns.levered.irr)} / ${mult(m.returns.levered.multiple)} (deal), ${pct(m.returns.lp.irr)} / ${mult(m.returns.lp.multiple)} (LP).`;
-    s.text([{ runs: [{ text: `${where} Cells read IRR / equity multiple.`, color: MUTED }] }], { x: 0.3, y: 6.74, w: 9.4, h: 0.25 }, { size: 7 });
-    s.notes.push(source + ": Pro Forma support tables (deal level and LP), cached values from Excel's data tables.");
+    s.text([{ runs: [{ text: `${where} Cells read IRR / equity multiple.${pg ? ` Each cell is the workbook recalculated in ${input.scenarios?.engine ?? "Excel"} at that price and exit cap.` : ""}`, color: MUTED }] }], { x: 0.3, y: 6.74, w: 9.4, h: 0.25 }, { size: 7 });
+    if (!pg) s.notes.push(source + ": Pro Forma support tables (deal level and LP), cached values from Excel's data tables.");
     const stale = m.warnings.filter((w) => /sensitivity|data tables|exit-cap table/i.test(w));
     if (stale.length) s.notes.push(...stale.map((w) => "MODEL CHECK: " + w));
   }
