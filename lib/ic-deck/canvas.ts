@@ -38,7 +38,65 @@ export interface MarketCanvas {
   tenantUse: CanvasRow[];
   ownerType: CanvasRow[];
   points: CanvasPoint[];
+  /** Data checks run on the inventory records (see canvasAudit). */
+  audit?: CanvasAudit;
 }
+
+export interface CanvasAudit {
+  /** Owner types changed by ownerTypeOf: to Other (public owner) and to Institutional Owner (REIT / named institution). */
+  reclassified: { public: number; institutional: number };
+  /** Owner names tagged both User and Institutional Owner within the radius. */
+  mixedOwnerTags: string[];
+  /** Records sharing a street address with another record (counted separately; acreages differ). */
+  duplicateAddresses: number;
+  /** Records whose verified occupancy disagrees with occupied acreage (Vacant with acres occupied, Leased with none). */
+  occupancyConflicts: number;
+  /** "data" when the date is the layer's last data edit, "item" when only the item's modified date was available. */
+  dateBasis: "data" | "item";
+}
+
+// ---- owner type rule -----------------------------------------------------------
+// The inventory's User / Institutional Owner tag is kept, except: an owner of record
+// named as a public body is Other, and one named as a REIT or a listed institutional
+// landlord is Institutional Owner. Blank is Other. The rule reads the recorded owner
+// name only; it never looks an owner up.
+const PUBLIC_OWNER = /^(CITY|COUNTY|STATE|TOWN|VILLAGE) OF\b|\b(ISD|INDEPENDENT SCHOOL|PUBLIC SCHOOLS|UNIVERSITY|COLLEGE|PORT OF|PORT AUTHORITY|TXDOT|DEPARTMENT OF|UNITED STATES OF AMERICA|HOUSING AUTHORITY|METROPOLITAN TRANSIT|MUNICIPAL|FLOOD CONTROL)\b|^[A-Z]+ COUNTY$/i;
+const PRIVATE_ENTITY = /\b(LLC|L\.?P\.?|LTD|PARTNERSHIP)\b/i;
+const INSTITUTIONAL_OWNER = /\b(PROLOGIS|LINK LOGISTICS|BLACKSTONE|REXFORD|EASTGROUP|STAG INDUSTRIAL|BROOKFIELD|INVESCO|NUVEEN|ALTERRA|CATELLUS|ZENITH|PEAKSTONE|REALTY INCOME|STONEMONT|BRIDGE INDUSTRIAL|CLARION|DALFEN|REIT|REAL ESTATE INVESTMENT TRUST)\b/i;
+export const OWNER_RULE = "Owner type is the inventory's tag, except owners of record named as public bodies (city, county, school, university, port) count as Other and REITs / named institutional landlords as Institutional Owner.";
+
+export function ownerTypeOf(tag: string | null, ownerName: string | null): { type: string; changed: "public" | "institutional" | null } {
+  const t = (tag ?? "").trim();
+  const base = t === "User" || t === "Institutional Owner" ? t : "Other";
+  const name = (ownerName ?? "").split(/\r?\n/)[0].trim();
+  if (name && PUBLIC_OWNER.test(name) && !PRIVATE_ENTITY.test(name) && base !== "Other") return { type: "Other", changed: "public" };
+  if (name && INSTITUTIONAL_OWNER.test(name) && base !== "Institutional Owner") return { type: "Institutional Owner", changed: "institutional" };
+  return { type: base, changed: null };
+}
+
+export interface AuditRecord { address: string | null; ownerName: string | null; ownerTag: string | null; occupancy: string | null; acres: number | null; occupiedAcres: number | null }
+const addressKey = (a: string) => a.toUpperCase().replace(/\b(SUITE|STE|UNIT)\b.*$/, "").replace(/[^A-Z0-9]/g, "");
+export function canvasAudit(list: AuditRecord[], dateBasis: "data" | "item"): CanvasAudit {
+  const reclassified = { public: 0, institutional: 0 };
+  const tags = new Map<string, Set<string>>(), byAddress = new Map<string, number>();
+  let occupancyConflicts = 0;
+  for (const r of list) {
+    const c = ownerTypeOf(r.ownerTag, r.ownerName).changed;
+    if (c) reclassified[c]++;
+    const name = (r.ownerName ?? "").split(/\r?\n/)[0].trim().toUpperCase();
+    if (name && (r.ownerTag === "User" || r.ownerTag === "Institutional Owner")) tags.set(name, (tags.get(name) ?? new Set()).add(r.ownerTag));
+    if (r.address) { const k = addressKey(r.address); if (k) byAddress.set(k, (byAddress.get(k) ?? 0) + 1); }
+    const occ = (r.occupancy ?? "").trim();
+    if (r.occupiedAcres != null && ((occ === "Vacant" && r.occupiedAcres > 0) || (occ === "Leased" && r.occupiedAcres === 0 && (r.acres ?? 0) > 0))) occupancyConflicts++;
+  }
+  return {
+    reclassified,
+    mixedOwnerTags: [...tags.entries()].filter(([, t]) => t.size > 1).map(([n]) => n).sort(),
+    duplicateAddresses: [...byAddress.values()].filter((n) => n > 1).reduce((a, n) => a + n, 0),
+    occupancyConflicts, dateBasis,
+  };
+}
+
 
 // Map colors (hex, no #), close to the ArcGIS map's own symbology.
 export const OCCUPANCY_COLORS: Record<string, string> = { Leased: "F07470", Vacant: "6FA8DC", "Partially Leased": "9BD35A", Other: "A0A0A0" };
@@ -77,13 +135,20 @@ async function get(url: string, params: Record<string, string>, tok: string): Pr
   return j;
 }
 
-const layerCache = new Map<string, { url: string; title: string; updated: string }>();
+const layerCache = new Map<string, { url: string; title: string; updated: string; dateBasis: "data" | "item" }>();
 async function layerOf(itemId: string, tok: string) {
   const hit = layerCache.get(itemId);
   if (hit) return hit;
   const item = await get(`${PORTAL}/sharing/rest/content/items/${itemId}`, {}, tok);
   if (!item?.url) throw new Error("ArcGIS item has no service");
-  const v = { url: `${item.url}/0`, title: String(item.title ?? itemId), updated: new Date(item.modified).toISOString().slice(0, 10) };
+  // The item's modified date moves with metadata edits; the layer's last data edit is when the records changed.
+  const layer = await get(`${item.url}/0`, {}, tok).catch(() => null);
+  const dataEdit = Number(layer?.editingInfo?.dataLastEditDate);
+  const v = {
+    url: `${item.url}/0`, title: String(item.title ?? itemId),
+    updated: new Date(Number.isFinite(dataEdit) && dataEdit > 0 ? dataEdit : item.modified).toISOString().slice(0, 10),
+    dateBasis: (Number.isFinite(dataEdit) && dataEdit > 0 ? "data" : "item") as "data" | "item",
+  };
   layerCache.set(itemId, v);
   return v;
 }
@@ -135,7 +200,7 @@ export async function marketCanvas(lat: number, lng: number, radiusMiles = CANVA
   const pick = counts.find((c) => c && c.count >= MIN_PROPERTIES);
   if (!pick) return null;
 
-  const fields = "Land_Area__AC_,Occupied_Acreage,Occupancy__Verified_,Tenant_Use,Owner_Type,Dalfen_Submarkets";
+  const fields = "Land_Area__AC_,Occupied_Acreage,Occupancy__Verified_,Tenant_Use,Owner_Type,Dalfen_Submarkets,Property_Address,True_Owner_Name";
   const features: any[] = [];
   for (let offset = 0; offset < 5000; ) {
     const page = await get(`${pick.layer.url}/query`, { ...near(lat, lng, radiusMiles), outFields: fields, returnGeometry: "true", outSR: "4326", resultOffset: String(offset), resultRecordCount: "1000" }, tok);
@@ -147,7 +212,8 @@ export async function marketCanvas(lat: number, lng: number, radiusMiles = CANVA
     const a = f.attributes ?? {};
     return {
       acres: num(a.Land_Area__AC_), occupiedAcres: num(a.Occupied_Acreage),
-      occupancy: a.Occupancy__Verified_ ?? null, tenantUse: a.Tenant_Use ?? null, owner: a.Owner_Type ?? null,
+      occupancy: a.Occupancy__Verified_ ?? null, tenantUse: a.Tenant_Use ?? null, owner: ownerTypeOf(a.Owner_Type ?? null, a.True_Owner_Name ?? null).type,
+      address: a.Property_Address ?? null, ownerName: a.True_Owner_Name ?? null, ownerTag: a.Owner_Type ?? null,
       submarket: a.Dalfen_Submarkets ?? null, lat: num(f.geometry?.y), lng: num(f.geometry?.x),
     };
   });
@@ -163,6 +229,7 @@ export async function marketCanvas(lat: number, lng: number, radiusMiles = CANVA
     total,
     tenantUse: breakdown(records, "tenantUse", total.acres),
     ownerType: breakdown(records, "owner", total.acres),
+    audit: canvasAudit(records, pick.layer.dateBasis),
     points: records
       // Points with swapped/positive longitudes etc. are dropped rather than plotted far away.
       .filter((r) => r.lat != null && r.lng != null && Math.abs(r.lat - lat) < 1 && Math.abs(r.lng - lng) < 1)

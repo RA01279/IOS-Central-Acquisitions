@@ -271,7 +271,7 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       canvasView = canvasMapView({ lat, lng }, canvas.radiusMiles, w, h);
       const view = canvasView;
       const shot = staticMap({ center: `${view.lat},${view.lng}`, zoom: String(view.zoom), size: `${w}x${h}`, maptype: "hybrid", style: ["feature:poi|visibility:off", "feature:transit|visibility:off"], path: ringPath({ lat, lng }, canvas.radiusMiles) }, "jpeg",
-        `Google satellite imagery (${canvas.radiusMiles}-mile ring around the pin) with Dalfen ArcGIS inventory points: ${canvas.source.title}, updated ${canvas.source.updated}.`);
+        `Google satellite imagery (${canvas.radiusMiles}-mile ring around the pin) with Dalfen ArcGIS inventory points: ${canvas.source.title}, ${canvas.audit?.dateBasis === "data" ? "data last edited" : "updated"} ${canvas.source.updated}.`);
       jobs.push(["canvasOccupancy", shot], ["canvasTenancy", shot], ["canvasOwnership", shot]);
     }
     if (assets.length) jobs.push(["portfolio", staticMap({ size: sized(9.4, 5.45), markers: [pin, ...markers(assets, "blue")] }, "png", src("road map with Dalfen owned assets"))]);

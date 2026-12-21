@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
-import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
+import { projectToView, OWNER_RULE, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
 import { TieOut } from "./tieout";
 import type { ScenarioTable } from "./scenarios";
 import { zoningState, ddBudget, DALFEN_SHARE, PARTNER_SHARE, PARTNER_NAME, type IcDeckFormInputs } from "./form-inputs";
@@ -804,7 +804,17 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const mk = drafted("market");
     const ac2 = (v: number | null) => (v == null ? "—" : v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     const stale = Date.now() - Date.parse(cv.source.updated) > 365 * 86400000;
-    const sourceLine = `Dalfen IOS inventory (ArcGIS: ${cv.source.title}, updated ${cv.source.updated}) — ${cv.total.count} properties within ${cv.radiusMiles} miles of the site. Vacancy is by acreage.`;
+    const au = cv.audit;
+    const sourceLine = `Dalfen IOS inventory (ArcGIS: ${cv.source.title}, ${au?.dateBasis === "data" ? "data last edited" : "updated"} ${cv.source.updated}) — ${cv.total.count} properties within ${cv.radiusMiles} miles of the site. Vacancy is by acreage.`;
+    // Data checks on the inventory records: printed under the tables, detailed in the notes.
+    const checks = au ? [
+      au.reclassified.public + au.reclassified.institutional ? `owner type re-read for ${au.reclassified.public + au.reclassified.institutional} (${au.reclassified.public} public → Other, ${au.reclassified.institutional} REIT/institution → Institutional)` : "",
+      au.duplicateAddresses ? `${au.duplicateAddresses} records share an address with another (counted separately)` : "",
+      au.occupancyConflicts ? `${au.occupancyConflicts} with occupancy and occupied acres in conflict` : "",
+      au.mixedOwnerTags.length ? `${au.mixedOwnerTags.length} owners tagged both User and Institutional` : "",
+      "no per-site verification dates in the inventory",
+    ].filter(Boolean) : [];
+    const checkLine = checks.length ? `Data checks: ${checks.join("; ")}.` : "";
     const sourceRuns = [{ text: sourceLine, color: MUTED }, ...(stale ? [{ text: " Inventory is over a year old — confirm it is current.", color: "B4541A", bold: true }] : [])];
 
     // 12. Tables: tenant usage and owner profile, as in the Golden Spike canvas.
@@ -817,11 +827,14 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     let y = s.table(cols, [...tenantRows.map((r) => row(r)), row(cv.total, "Total")], { x: 0.3, y: 1.67, w: 9.4, h: 3.2 }, opts(tenantRows.length));
     s.text([{ runs: [{ text: "Owner Profile", bold: true, color: NAVY }] }], { x: 0.3, y: y + 0.1, w: 9.4, h: 0.27 }, { size: 10 });
     y = s.table(cols, [...cv.ownerType.map((r) => row(r)), row(cv.total, "Total")], { x: 0.3, y: y + 0.37, w: 9.4, h: 1.3 }, opts(cv.ownerType.length));
-    s.text([{ runs: sourceRuns }], { x: 0.3, y: Math.min(y + 0.08, 6.5), w: 9.4, h: 0.4 }, { size: 7.5 });
-    s.notes.push(`Market canvas source: ${sourceLine}`, "Occupied acreage, verified occupancy, tenant use and owner type are as recorded in the inventory; categories left blank there are counted as Other.");
+    s.text([{ runs: sourceRuns }, ...(checkLine ? [{ runs: [{ text: checkLine, color: MUTED }] }] : [])], { x: 0.3, y: Math.min(y + 0.08, 6.4), w: 9.4, h: 0.5 }, { size: 7.5 });
+    s.notes.push(`Market canvas source: ${sourceLine}`, "Occupied acreage, verified occupancy and tenant use are as recorded in the inventory; categories left blank there are counted as Other.", OWNER_RULE);
+    if (checkLine) s.notes.push(checkLine);
+    if (au?.mixedOwnerTags.length) s.notes.push(`Owners tagged both User and Institutional Owner in the inventory (each property keeps its own tag): ${au.mixedOwnerTags.join("; ")}.`);
+    if (au?.dateBasis === "data") s.notes.push("Date is the layer's last data edit; the inventory records carry no per-site verification date, so a site's occupancy may be older than that.");
 
     // 13-15. Maps colored by occupancy / tenant use / owner type, legend on the right.
-    const mapSlide = (sub: string, key: "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", legend: Record<string, string>, rows: CanvasRow[], withMarket: boolean, by: "occupancy" | "tenantUse" | "owner") => {
+    const mapSlide = (sub: string, key: "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", legend: Record<string, string>, rows: CanvasRow[], withMarket: boolean, by: "occupancy" | "tenantUse" | "owner", footnote = "") => {
       const m = slide(`${where} IOS Market Canvas – ${sub}`, key);
       const pic = input.maps[key];
       if (pic) {
@@ -855,6 +868,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
         m.text([{ runs: [{ text: "Market", bold: true, color: NAVY }, DRAFT_TAG] }, ...mk.bullets.slice(0, 4).map((b): Para => ({ runs: [{ text: b }], bullet: true }))], { x: 7.5, y: ly, w: 2.3, h: 6.75 - ly }, { size: 7.5 });
         noteDraft(m, "market", "Market");
       }
+      if (footnote) { m.text([{ runs: [{ text: footnote, color: MUTED }] }], { x: 7.5, y: ly, w: 2.3, h: 1.6 }, { size: 7 }); m.notes.push(footnote); }
       m.text([{ runs: sourceRuns }], { x: 0.3, y: 6.47, w: 7.1, h: 0.45 }, { size: 7 });
     };
     // Occupancy categories in a fixed order, counted from the plotted points.
@@ -862,7 +876,8 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const occRows = ["Leased", "Vacant", "Partially Leased", "Other"].map((k) => ({ label: k, count: occCount(k) } as CanvasRow)).filter((r) => r.count > 0);
     mapSlide("Occupancy Breakdown", "canvasOccupancy", cv.legends.occupancy, occRows, true, "occupancy");
     mapSlide("Tenancy Breakdown", "canvasTenancy", cv.legends.tenantUse, cv.tenantUse, false, "tenantUse");
-    mapSlide("Ownership Breakdown", "canvasOwnership", cv.legends.owner, cv.ownerType, false, "owner");
+    mapSlide("Ownership Breakdown", "canvasOwnership", cv.legends.owner, cv.ownerType, false, "owner",
+      au ? `${OWNER_RULE}${au.mixedOwnerTags.length ? ` ${au.mixedOwnerTags.length} owner${au.mixedOwnerTags.length === 1 ? " is" : "s are"} tagged both ways in the inventory.` : ""}` : "");
   } else {
     const where = deal.submarket || deal.market || cityState;
     const mk = drafted("market");
