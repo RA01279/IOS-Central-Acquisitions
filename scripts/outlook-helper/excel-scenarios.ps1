@@ -18,6 +18,8 @@
 # outputs within 1 bp (0.0001), or the run stops. Results are written as JSON.
 
 param([Parameter(Mandatory)][string]$InPath, [Parameter(Mandatory)][string]$SpecPath, [Parameter(Mandatory)][string]$OutPath)
+# Excel resolves relative paths against its own folder, not ours.
+$InPath = [IO.Path]::GetFullPath($InPath); $SpecPath = [IO.Path]::GetFullPath($SpecPath); $OutPath = [IO.Path]::GetFullPath($OutPath)
 $ErrorActionPreference = "Stop"
 $spec = Get-Content -Raw -Path $SpecPath | ConvertFrom-Json
 $started = Get-Date

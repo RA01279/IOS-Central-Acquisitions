@@ -208,6 +208,19 @@ console.log("PASS: model extraction, model checks, hidden sheets ignored, 24-sli
 }
 console.log("PASS: deal-folder photo naming, helper/Hopper agreement, slot limits, photos placed on cover, snapshots and tenant slides.");
 
+// ---- A spec lease starting after closing is a lease-up, not a leased site ------------------
+{
+  const acq = m.dates.acquisition ?? "2026-01-01";
+  const later = `${Number(acq.slice(0, 4)) + 1}${acq.slice(4)}`;
+  const spec = { ...m, dates: { ...m.dates, acquisition: acq }, rentRoll: { ...m.rentRoll, rows: m.rentRoll.rows.map((r) => ({ ...r, tenant: "Spec Tenant", start: later, sbrAnnual: 0 })) } };
+  const z = new PizZip(deck.renderIcDeck({ ...deckInput, model: spec, deal: { ...deckInput.deal, acquisitionType: null } }));
+  const text = (n) => z.file(`ppt/slides/slide${n}.xml`).asText().replace(/<[^>]+>/g, "");
+  assert(text(1).includes("Lease-Up Opportunity") && !text(1).includes("Occupied Opportunity"), "cover strategy says lease-up");
+  assert(text(2).includes("Vacant IOS Site") && text(2).includes("Underwritten to Lease Up") && !/100% Leased|Leased to Spec/.test(text(2)), "headline does not call a spec lease leased");
+  assert(text(2).includes("Vacant (spec lease-up)") && text(2).includes("vacant at closing; the model underwrites a spec lease"), "site table and overview say vacant at closing");
+  console.log("PASS: a spec lease starting after closing reads as a lease-up.");
+}
+
 // ---- Excel pictures of the snip_ ranges (as the South Central generator uses) --------
 {
   const ex = load("lib/ic-deck/exhibits.ts");

@@ -1,6 +1,6 @@
 # IC deck from the acquisition model
 
-On a deal page, **IC Deck — Executive Summary** builds the 23-slide executive summary in the Golden Spike v2 order and Dalfen template.
+On a deal page, **IC Deck — Executive Summary** builds the 24-slide executive summary in the Golden Spike v2 order and Dalfen template: cover, executive summary, Centerbridge returns test (3), location and aerials (4-6), snapshots, tenant, model, market leasing, cash flow, sensitivities (12-14), market canvas (15-18), comps (19-22), pursuit terms and DD budget (23-24).
 
 1. Choose the current UW workbook (`.xlsx`/`.xlsm`). It is read in the browser; only the extracted figures are sent to Hopper.
 2. Review the headline numbers and **model checks**.
@@ -57,8 +57,27 @@ Without them (no helper yet, or a workbook chosen in the browser) these slides f
 
 - **Slide 5 parcel outline:** the parcel under the pin plus touching parcels with the same owner of record (TxGIO in Texas; county layers in Georgia). Acreage is the assessor's recorded legal area, compared with the underwritten acreage; a difference over 5% is shown in orange.
 - **Slide 4 highway access:** nearest numbered highway from Census TIGERweb, with Google Routes (no traffic) drive distance and time to the closest point of the highway and to that highway's nearest on-ramp (H and R on the map).
-- **Slides 12-15 market canvas:** every IOS property in the team's ArcGIS inventory within 5 miles of the pin. Slide 12 has the Tenant Usage and Owner Profile tables (properties, gross acres, share, occupied acres, vacancy by acreage, mean and sample std. dev. of site acres); slides 13-15 plot the properties over satellite imagery, colored by verified occupancy, tenant use and owner type (dots are native shapes). Inventories are tried newest first (`CANVAS_SOURCES` in `lib/ic-deck/canvas.ts`: South Central/Houston, Central, Southeast, West, Northeast) and the first with 10+ properties in range is used; one over a year old is flagged. Needs `ARCGIS_API_KEY` or `ARCGIS_USERNAME`/`ARCGIS_PASSWORD`; without them, or outside every inventory, the slides keep their placeholders.
+- **Slides 15-18 market canvas:** every IOS property in the team's ArcGIS inventory within 5 miles of the pin. Slide 15 has the Tenant Usage and Owner Profile tables (properties, gross acres, share, occupied acres, vacancy by acreage, mean and sample std. dev. of site acres); slides 16-18 plot the properties over satellite imagery, colored by verified occupancy, tenant use and owner type (dots are native shapes). Inventories are tried newest first (`CANVAS_SOURCES` in `lib/ic-deck/canvas.ts`: South Central/Houston, Central, Southeast, West, Northeast) and the first with 10+ properties in range is used; one over a year old is flagged. The date shown is the layer's last data edit. Owner type follows a stated rule (public bodies are Other, REITs and named institutions are Institutional), and the table slide prints data checks: same-address records, conflicts, owners tagged both ways, and no per-site verification dates. The audit behind this is in `docs/ic-deck-canvas-audit.md`. Needs `ARCGIS_API_KEY` or `ARCGIS_USERNAME`/`ARCGIS_PASSWORD`; without them, or outside every inventory, the slides keep their placeholders.
 - **Slide 7 tenant credit:** the research agent's `tenantCredit` section — public information only, sourced, never a credit conclusion.
+
+## Centerbridge returns test (slide 3, ES line)
+
+Three hurdles for this deal: untrended yield on cost (MTM NOI / all-in cost), stabilized yield on cost (exit-year NOI / all-in cost) and unlevered IRR. Targets depend on the market type (existing or growth) and the deal type (single-user, or multi-tenant / WALT under 18 months), both set on the deal. Values come from the model cells shown on the slide, unless overridden on the IC Deck page. The banner reads "Meets all Centerbridge criteria", "Misses N of 3", or "No misses yet · N of 3 awaiting input". Going-in yield is shown for reference only. Code: `lib/ic-deck/centerbridge.ts`.
+
+## Required sensitivities (slides 13-14)
+
+Every deck has hold period × exit cap (the base hold, 12 months shorter and longer; the base exit cap ±25 and ±50 bps) and market rent × exit cap (−10%, −5%, 0, +5%, +10%). Both show deal (gross levered) IRR / EM and LP IRR / EM, plus a Centerbridge result per row. Nothing is re-modeled: `lib/ic-deck/scenarios.ts` finds the inputs by label (Pro Forma "Month of Sale" and "Capitalized NOI", "Exit Cap", the case switch) and writes a spec. The helper's `excel-scenarios.ps1` sets each input in a copy of the workbook, recalculates in Excel, reads the outputs and saves `IC Scenarios - v<N>.json`. Before any scenario it checks that a full recalc reproduces the saved model. The build then fails if the base cell differs from the model by more than 1 bp, or if the run is from another model.
+
+Market rent reaches the model's cash flow only through the pasted ARGUS run, so Excel cannot flex it. For the rent table the analyst pastes the ARGUS runs at each rent case as tabs `Argus - Rent -10%`, `Lease Audit - Rent -10%` and `MLA - Rent -10%` (likewise −5%, +5%, +10%). The helper swaps each trio into the model's Upside slot, recalculates and restores it. Until then slide 14 lists the runs it needs. Upside/Downside ARGUS tabs left over from another property are reported as model warnings.
+
+The helper runs this as pass 3 of `exec-inputs.mjs` (about 2 minutes for 15 scenarios). The PC running the helper needs the updated helper.
+
+## Tie-out, missing items and deck form
+
+- **Tie-out:** every headline figure on the ES, Centerbridge and sensitivity slides is checked against the model cell or source it came from. The report is in slide 2's notes and in the build response. A mismatch fails the build (HTTP 422), so a deck that disagrees with its model is never filed. Excel error cells are never read as values.
+- **Missing items:** each placeholder and `[Analyst: …]` prompt is listed per slide in the build report, so the analyst gets one list of what to supply.
+- **Deck form (IC Deck page):** zoning (status, district, permitted-use text, source; shown as confirmed only with all of them), DD budget total and lines, and initial / additional deposits. Contingency is the plug to the total; every line and deposit is split Dalfen 5% / Centerbridge 95%. Stored in `deals.ic_deck_inputs`.
+- **Lease-up:** a rent-roll row named "Spec…" or starting after the acquisition date is not counted as leased. The cover reads "Lease-Up Opportunity" and the headline says when the model leases it up.
 
 ## Model checks
 

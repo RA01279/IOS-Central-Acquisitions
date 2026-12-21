@@ -164,10 +164,17 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   const property = deal.address || m.property.address || "Subject property";
   const sourceBudget = input.reference ? referenceBudget(zip) : null;
   const cityState = m.property.cityState ?? [deal.city, deal.state].filter(Boolean).join(", ");
-  const tenants = m.rentRoll.rows.map((r) => r.tenant);
+  // Leased at closing: not vacant, not a spec placeholder, and not starting after the
+  // acquisition date. A spec lease the model underwrites later is a lease-up, not a tenant.
+  const vacantRow = (r: { tenant: string }) => /vacan/i.test(r.tenant);
+  const specRow = (r: { tenant: string; start: string | null }) => !vacantRow(r) && (/\bspec(ulative)?\b/i.test(r.tenant) || (!!r.start && !!m.dates.acquisition && r.start > m.dates.acquisition));
+  const inPlace = m.rentRoll.rows.filter((r) => !vacantRow(r) && !specRow(r));
+  const specStarts = m.rentRoll.rows.filter(specRow).map((r) => r.start).filter((d): d is string => !!d).sort();
+  const leaseUp = m.rentRoll.rows.some(specRow) ? { from: specStarts[0] ?? null } : null;
+  const tenants = inPlace.map((r) => r.tenant);
   // Leased share of the rent roll's own total: IOS rent rolls are often in land SF
   // (the model basis), so dividing by building SF overstated occupancy (e.g. 1,023%).
-  const leasedSf = m.rentRoll.rows.filter((r) => !/vacan/i.test(r.tenant)).reduce((s, r) => s + (r.sf ?? 0), 0);
+  const leasedSf = inPlace.reduce((s, r) => s + (r.sf ?? 0), 0);
   const occupiedRaw = m.rentRoll.totalSf ? leasedSf / m.rentRoll.totalSf : m.property.buildingSf ? leasedSf / m.property.buildingSf : null;
   const occupied = occupiedRaw != null && occupiedRaw <= 1.0005 ? Math.min(occupiedRaw, 1) : null;
   const price = m.capitalization.find((c) => /price/i.test(c.label))?.amount ?? null;
@@ -246,7 +253,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     // In-place rent at least 10% under the model's market rent reads as a mark-to-market play.
     const totals = m.rentRoll.totals;
     const belowMarket = totals?.sbrAnnual && totals.marketAnnual ? totals.marketAnnual / totals.sbrAnnual - 1 >= 0.1 : false;
-    const strategy = deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? "Sale-Leaseback Opportunity" : belowMarket && occupied ? "Mark-to-Market Opportunity" : occupied !== null && occupied >= 0.999 ? "Occupied Opportunity" : occupied ? "Value-Add Opportunity" : "Opportunity";
+    const strategy = deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? "Sale-Leaseback Opportunity" : belowMarket && occupied ? "Mark-to-Market Opportunity" : occupied !== null && occupied >= 0.999 ? "Occupied Opportunity" : occupied ? "Value-Add Opportunity" : leaseUp ? "Lease-Up Opportunity" : "Opportunity";
     const lease = deal.acquisitionType && /leaseback|slb/i.test(deal.acquisitionType) ? `${walt ? Math.round(walt) + "-Year " : ""}Sale-Leaseback` : walt ? `${walt.toFixed(1)}-Year WALT` : null;
     s.text([{ runs: [{ text: `${property}${m.property.acres ? ` (${m.property.acres.toFixed(2)} AC)` : ""}` }], spaceAfter: 0 }, { runs: [{ text: cityState, size: 24 }] }],
       { x: 0.21, y: 5.5, w: 6.5, h: 1.05 }, { size: 28, bold: true, color: NAVY });
@@ -280,7 +287,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     // Headline band and KPI badges as on the exec summary master: one italic
     // line, six navy-bordered badges (value / metric / basis), a navy rule.
     const leased = occupied == null ? "" : occupied >= 0.999 ? "100% Leased " : occupied > 0 ? `${pct(occupied, 0)} Leased ` : "Vacant ";
-    const headline = `Opportunity to Acquire a${/^(8|11 |18)/.test(leased) ? "n" : ""} ${leased}IOS Site in the ${cityState || "Subject"} Market${tenants.length ? `, Leased to ${tenants.join(", ")}` : ""}`;
+    const headline = `Opportunity to Acquire a${/^(8|11 |18)/.test(leased) ? "n" : ""} ${leased}IOS Site in the ${cityState || "Subject"} Market${tenants.length ? `, Leased to ${tenants.join(", ")}` : leaseUp ? `, Underwritten to Lease Up${leaseUp.from ? ` from ${monthYearIso(leaseUp.from)}` : ""}` : ""}`;
     s.text([{ runs: [{ text: headline, italic: true }], align: "ctr" }], { x: 0.2, y: 1.3, w: 9.6, h: 0.28 }, { size: 11, bold: true, color: "000000", anchor: "ctr" });
     const holdBasis = `(${holdTag})`;
     const coc = m.returns.avgCashOnCash?.levered ?? null;
@@ -330,7 +337,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const terms = [deal.loi.depositAmount && `deposit of ${/^\$/.test(deal.loi.depositAmount) ? deal.loi.depositAmount : "$" + deal.loi.depositAmount}`, deal.loi.ddDays && `${deal.loi.ddDays} days due diligence`, deal.loi.closingDays && `${deal.loi.closingDays} days to close`].filter(Boolean).join("; ");
     const head = (t: string): Para => ({ runs: [{ text: t, bold: true, color: NAVY, size: 10 }], spaceAfter: 1 });
     const body = (t: string): Para => ({ runs: [{ text: t, size: 9 }], bullet: true, spaceAfter: 2 });
-    const tenantLine = tenants.length ? `leased to ${tenants.join(", ").replace(/\.$/, "")}` : "currently vacant";
+    const tenantLine = tenants.length ? `leased to ${tenants.join(", ").replace(/\.$/, "")}` : leaseUp ? `vacant at closing; the model underwrites a spec lease${leaseUp.from ? ` from ${monthYearIso(leaseUp.from)}` : ""}` : "currently vacant";
     // Business plan and exit, written from the model as the master's overview does.
     const leaseValue = (label: string) => m.leasing.find((l) => l.label === label)?.value ?? null;
     const rr = m.rentRoll.totals;
@@ -392,7 +399,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       head("Zoning"), zoningPara,
       head("Tenant Demand"), demandPara,
       head("Site Overview"),
-      body(`${pct(occupied, 0)} leased IOS site on ${m.property.acres?.toFixed(2) ?? "—"} AC with a ${sf(m.property.buildingSf)} building (${pct(m.property.coverage, 1)} coverage), ${tenantLine}.`),
+      body(`${occupied === 0 ? "Vacant" : `${pct(occupied, 0)} leased`} IOS site on ${m.property.acres?.toFixed(2) ?? "—"} AC with a ${sf(m.property.buildingSf)} building (${pct(m.property.coverage, 1)} coverage), ${tenantLine}.`),
       body(`${usd(price)} purchase price (${usd(pricePsf, 2)}/SF ${denominator}); ${usd(m.totalCost.amount)} all-in (${usd(m.totalCost.psf, 2)}/SF ${denominator}).`),
       head("Deal Status"),
       body(status + (terms ? `; ${terms}.` : ".")),
@@ -418,7 +425,7 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     const rh = Math.min(0.21, (6.9 - 2.56 - 0.16) / rowCount);
     const size = Math.min(8, rh * 42);
     const siteBottom = s.table(["Site", ""], [
-      ["Address", property], ["City, State", cityState], ["Tenant", tenants.join(", ") || "Vacant"],
+      ["Address", property], ["City, State", cityState], ["Tenant", tenants.join(", ") || (leaseUp ? "Vacant (spec lease-up)" : "Vacant")],
       ["Site AC", m.property.acres?.toFixed(2) ?? "—"], ["Site SF", n0(m.property.siteSf)], ["Building SF", n0(m.property.buildingSf)], ["Coverage %", pct(m.property.coverage, 2)],
     ], { x: right, y: 2.56, w, h: rh * 8 }, { size, widths: [1.1, 1.9], align: ["l", "r"], rowHeight: rh });
     const capBottom = s.table(["Capitalization", "$ Amount", `$/SF ${denominator}`], [
@@ -691,9 +698,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       const alternate = m.sensitivities.alternate;
       const alternateTitle = holdMonths === 36 ? "60-Month Hold" : holdMonths === 60 ? "36-Month Hold" : "Alternate Hold";
       const section = (title: string, y: number, pair: typeof alternate | typeof m.sensitivities.delayed, delayed: boolean) => {
-        s.text(title, { x: 0.4, y, w: 9.2, h: 0.24 }, { size: 11, bold: true, color: NAVY });
+        s.text(!pair && !delayed ? "Other Hold Periods" : title, { x: 0.4, y, w: 9.2, h: 0.24 }, { size: 11, bold: true, color: NAVY });
         if (!pair) {
-          s.text(delayed ? "No reconciled delayed-financing grids were found." : "Attach a recalculated workbook for this hold to include its grids.",
+          s.text(delayed ? "No reconciled delayed-financing grids were found." : "Shorter and longer holds are on the Hold Period × Exit Cap slide that follows.",
             { x: 0.4, y: y + 0.27, w: 9.2, h: 0.26 }, { size: 8, color: MUTED });
           return;
         }

@@ -95,7 +95,8 @@ export function caseWarnings(inp: ScenarioInputs): string[] {
   return inp.staleCases.map((n) => {
     const c = inp.cases.find((x) => x.name === n)!;
     const base = inp.cases.find((x) => /^Base Case$/i.test(x.name));
-    return `The "Argus - ${n}" tab is a different property (${c.tenant ?? "unknown tenant"}, ${c.area?.toLocaleString("en-US") ?? "?"} SF) from the base run (${base?.tenant ?? "?"}, ${base?.area?.toLocaleString("en-US") ?? "?"} SF); it is template data and is never used.`;
+    const who = (x: typeof c | undefined) => [x?.tenant ?? "unknown tenant", x?.area != null ? `${x.area.toLocaleString("en-US")} SF` : null].filter(Boolean).join(", ");
+    return `The "Argus - ${n}" tab is a different property (${who(c)}) from the base run (${who(base)}); it is template data and is never used.`;
   });
 }
 
