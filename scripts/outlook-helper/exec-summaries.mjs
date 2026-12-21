@@ -42,7 +42,7 @@ export async function findDealFolder(root, address) {
 }
 
 export function startExecSummaryLoop({ base, token, root = DEFAULT_ROOT }) {
-  let stopped = false;
+  let stopped = false, warned = false;
   const call = async (method, body) => {
     const response = await fetch(new URL("/api/exec-summaries/outbox", base), {
       method, redirect: "error", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
@@ -76,7 +76,10 @@ export function startExecSummaryLoop({ base, token, root = DEFAULT_ROOT }) {
             await call("POST", { documentId: item.documentId, outcome: "failed", path: target, note: String(e?.message ?? e) }).catch(() => {});
           }
         }
-      } catch { /* retried on the next pass */ }
+      } catch (e) {
+        // Retried on the next pass; said once so a refused queue isn't invisible.
+        if (!warned) { warned = true; console.log(`Exec summary copies to the deal folders unavailable: ${e?.message ?? e}. Retrying.`); }
+      }
       await new Promise(resolve => setTimeout(resolve, 30000));
     }
   })();

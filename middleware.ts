@@ -4,7 +4,9 @@ import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(req: NextRequest) {
   // These exact routes verify the helper's owner-scoped bearer credential themselves.
-  if (["/api/outlook-helper/worker", "/api/outlook-helper/upload", "/api/agents/worker", "/api/agents/tools"].includes(req.nextUrl.pathname)) return NextResponse.next();
+  // The exec-summary routes are the helper's photo / Excel pass and F: drive copy; without
+  // them here the login check answered 401 and the helper's loops stopped silently.
+  if (["/api/outlook-helper/worker", "/api/outlook-helper/upload", "/api/agents/worker", "/api/agents/tools", "/api/exec-summaries/inputs", "/api/exec-summaries/outbox"].includes(req.nextUrl.pathname)) return NextResponse.next();
   let response = NextResponse.next({ request: { headers: req.headers } });
 
   const supabase = createServerClient(

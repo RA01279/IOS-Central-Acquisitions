@@ -73,7 +73,7 @@ async function listPictures(folder) {
 }
 
 export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = true, photos = true }) {
-  let stopped = false;
+  let stopped = false, warned = false;
   const call = async (method, body) => {
     const response = await fetch(new URL("/api/exec-summaries/inputs" + (method === "GET" ? "?pass=3" : ""), base), {
       method, redirect: "error", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
@@ -166,7 +166,10 @@ export function startExecInputsLoop({ base, token, root = DEFAULT_ROOT, holds = 
           catch (e) { console.log(`Exec summary inputs for ${item.address} failed: ${e?.message ?? e}. Retrying later.`); }
           finally { await rm(work, { recursive: true, force: true }).catch(() => {}); }
         }
-      } catch { /* retried on the next pass */ }
+      } catch (e) {
+        // Retried on the next pass; said once so a refused queue isn't invisible.
+        if (!warned) { warned = true; console.log(`Exec summary photos / Excel pass unavailable: ${e?.message ?? e}${stopped ? ". Re-pair the helper." : ". Retrying every minute."}`); }
+      }
       await new Promise((resolve) => setTimeout(resolve, 60000));
     }
   })();
