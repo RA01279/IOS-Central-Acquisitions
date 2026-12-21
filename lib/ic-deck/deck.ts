@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { ModelSummary } from "./model";
 import type { NarrativeKey, NarrativeSection } from "../agents/ic-narrative";
 import { projectToView, type MarketCanvas, type CanvasRow, type MapView } from "./canvas";
+import { TieOut } from "./tieout";
 import { zoningState, ddBudget, DALFEN_SHARE, PARTNER_SHARE, PARTNER_NAME, type IcDeckFormInputs } from "./form-inputs";
 import type { TaxSummary } from "../property-taxes/summary";
 import { INK, MUTED, NAVY, R_NS, REL_NS, SlideBuilder, type Picture, type Para } from "./pptx-kit";
@@ -86,7 +87,7 @@ export interface IcDeckInput {
   /** Deal form fields for the deck (zoning, ...); see form-inputs.ts. */
   form?: IcDeckFormInputs | null;
   /** Filled during the build: items the deck needs and doesn't have yet. */
-  report?: { missing: string[] };
+  report?: { missing: string[]; tieout?: string[] };
   maps: Partial<Record<"coverPhoto" | "coverAerial" | "location" | "aerial" | "aerialClose" | "leaseComps" | "saleComps" | "portfolio" | "canvasOccupancy" | "canvasTenancy" | "canvasOwnership", Picture>>;
   preparedOn: Date;
   reference?: { bytes: Uint8Array; name: string };
@@ -173,7 +174,11 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // Hold label from the model's own month count: "5-Yr Hold" for whole holds of
   // five years or more (Lathrop), "36-Mo Hold" below that (14555).
   const holdMo = m.returns.holdMonths ?? (hold == null ? null : Math.round(hold * 12));
-  const holdLabel = holdMo == null ? "Hold —" : holdMo >= 60 && holdMo % 12 === 0 ? `${holdMo / 12}-Yr Hold` : `${holdMo}-Mo Hold`;
+  const holdLabelOf = (mo: number | null) => mo == null ? "Hold —" : mo >= 60 && mo % 12 === 0 ? `${mo / 12}-Yr Hold` : `${mo}-Mo Hold`;
+  const holdLabel = holdLabelOf(holdMo);
+  // Every printed number on the Executive Summary, Centerbridge and demand content
+  // is checked against its source; any mismatch fails the build (see tieout.ts).
+  const tie = new TieOut(m.trace);
   const holdTag = `${holdLabel}; ${pct(m.yields.exitCap, 2)} exit`;
   const missing = input.report?.missing ?? [];
   const loiDeposit = deal.loi.depositAmount ? Number(String(deal.loi.depositAmount).replace(/[$,\s]/g, "")) || null : null;
@@ -283,6 +288,22 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       [waltYrs == null ? "—" : `${waltYrs.toFixed(1)} Yrs`, "WALT", waltYrs == null ? "(no in-place lease)" : waltBasis],
     ];
     if (coc == null) missing.push("Executive Summary: Avg. Cash-on-Cash not found in the model (levered CoC row).");
+    {
+      const ES = "Executive Summary";
+      tie.cell(ES, "GLIRR card", tiles[0][0], "leveredIrr", (v) => pct(v));
+      tie.cell(ES, "Levered LP IRR card", tiles[1][0], "lpIrr", (v) => pct(v));
+      tie.cell(ES, "GUIRR card", tiles[2][0], "unleveredIrr", (v) => pct(v));
+      tie.cell(ES, "Equity Multiple card", tiles[3][0], "leveredMultiple", (v) => mult(v));
+      tie.cell(ES, "Avg. Cash-on-Cash card", tiles[4][0], "leveredCoc", (v) => pct(v, 2));
+      tie.cell(ES, "WALT card", tiles[5][0], "waltYears", (v) => `${v.toFixed(1)} Yrs`);
+      tie.cell(ES, "Hold period (card labels)", holdLabel, "holdMonths", (v) => holdLabelOf(Math.round(v)));
+      tie.cell(ES, "Exit cap (card labels, narrative)", pct(m.yields.exitCap, 2), "exitCap", (v) => pct(v, 2));
+      tie.cell(ES, "Purchase price (ES Summary capitalization)", usd(price), "purchasePrice", (v) => usd(v));
+      tie.cell(ES, "All-in cost (ES Summary capitalization Total)", usd(m.totalCost.amount), "totalUses", (v) => usd(v));
+      tie.cell(ES, "Yield on cost at exit", pct(m.yields.returnOnCostAtExit, 2), "stabilizedYoc", (v) => pct(v, 2));
+      tie.cell(ES, "Going-in cap rate (Yields table)", pct(m.yields.goingIn, 2), "goingIn", (v) => pct(v, 2));
+      if (mtmAllIn != null) tie.cell(ES, "MTM cap rate vs. all-in cost (Yields table)", pct(mtmAllIn, 2), "mtmAllIn", (v) => pct(v, 2));
+    }
     tiles.forEach(([big, label, basis], i) => {
       const box = { x: 0.2 + i * 1.6, y: 1.62, w: 1.5, h: 0.78 };
       s.rect(box, "FFFFFF", NAVY, "rect", 2.25);
@@ -343,6 +364,16 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
       return body(`${n0(cvs.total.count)} IOS sites / ${n0(cvs.total.acres)} gross AC within ${cvs.radiusMiles} mi, ${pct(cvs.total.vacancy, 1)} vacant by acreage; ${user ? `${pct(user.share, 0)} user-owned` : ""}${user && inst ? `, ${pct(inst.share, 0)} institutional` : ""}${uses ? `; top uses ${uses}` : ""} (Dalfen IOS inventory, updated ${cvs.source.updated}).`);
     })() : OPEN("tenant demand: market canvas inventory not loaded for this site");
     if (!cvs) missing.push("Tenant Demand / Market Canvas: no IOS inventory around the site (canvas did not load).");
+    else {
+      const TD = "Executive Summary · Tenant Demand";
+      const sum = (rows: CanvasRow[], k: "count" | "acres" | "share") => rows.reduce((a, r) => a + r[k], 0);
+      const src = `Market canvas (${cvs.source.title}, ${cvs.source.updated})`;
+      tie.field(TD, "IOS sites", n0(cvs.total.count), `${src}: sum of owner-type rows`, n0(sum(cvs.ownerType, "count")));
+      tie.field(TD, "IOS sites (tenant-use rows)", n0(cvs.total.count), `${src}: sum of tenant-use rows`, n0(sum(cvs.tenantUse, "count")));
+      tie.field(TD, "Gross acres", n0(cvs.total.acres), `${src}: sum of owner-type rows`, n0(sum(cvs.ownerType, "acres")));
+      tie.field(TD, "Owner shares", "100%", `${src}: owner-type shares`, pct(sum(cvs.ownerType, "share"), 0));
+      if (cvs.total.occupiedAcres != null && cvs.total.acres) tie.field(TD, "Vacancy by acreage", pct(cvs.total.vacancy, 1), `${src}: 1 − occupied AC / gross AC`, pct(1 - cvs.total.occupiedAcres / cvs.total.acres, 1));
+    }
 
     const loc = drafted("locationHighlights");
     s.text([
@@ -934,6 +965,26 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
     for (const c of cols) s.text(c.h, { x: c.x, y: gridY, w: c.w, h: headH }, { size: 9, bold: true, color: "FFFFFF", align: c.a, anchor: "ctr" });
     const dealValue = [i.untrendedYoc, i.stabilizedYoc, i.unleveredIrr];
     const keys = ["untrendedYoc", "stabilizedYoc", "unleveredIrr"] as const;
+    {
+      const CB = "Centerbridge";
+      const traceKey = { untrendedYoc: cb.basis.key === "mtm-all-in" ? "mtmAllIn" : null, stabilizedYoc: "stabilizedYoc", unleveredIrr: "unleveredIrr", goingInYield: "goingIn" } as const;
+      const one = (k: keyof typeof traceKey, label: string, v: number | null) => {
+        const src = i.sources[k], shown = pct(v);
+        if (src?.from === "model" && traceKey[k]) tie.cell(CB, label, shown, traceKey[k]!, (x) => pct(x));
+        else if (src?.from === "model" && k === "untrendedYoc" && m.trace?.inPlaceNoi && m.trace?.allInBasis) tie.field(CB, label, shown, `${m.trace.inPlaceNoi.ref} / ${m.trace.allInBasis.ref}`, pct(m.trace.inPlaceNoi.value / m.trace.allInBasis.value));
+        else tie.field(CB, label, shown, src?.from === "manual" ? `Deal form: Centerbridge ${label}` : "blank");
+      };
+      one("untrendedYoc", "Untrended YoC", i.untrendedYoc);
+      one("stabilizedYoc", "Stabilized YoC", i.stabilizedYoc);
+      one("unleveredIrr", "Unlevered IRR", i.unleveredIrr);
+      one("goingInYield", "Going-in yield (info)", i.goingInYield);
+      if (i.waltMonths != null) {
+        if (i.sources.waltMonths?.from === "model") tie.cell(CB, "WALT (months)", String(i.waltMonths), "waltYears", (x) => String(Math.round(x * 12 * 10) / 10));
+        else tie.field(CB, "WALT (months)", String(i.waltMonths), "Deal form: Centerbridge WALT");
+      }
+      for (const t of cb.tests) if (t.varianceBps != null && t.deal != null && t.target != null)
+        tie.field(CB, `${t.label} variance`, fmtBps(t.varianceBps), "deal − target", fmtBps(Math.round((t.deal - t.target) * 10000)));
+    }
     cb.tests.forEach((t, r) => {
       const y = gridY + headH + r * rowH, tn = TONE[t.status];
       s.rect({ x: 0.33, y, w: 9.4, h: rowH }, r % 2 ? "F1F3F6" : "FFFFFF");
@@ -973,6 +1024,9 @@ export function renderIcDeck(input: IcDeckInput): Buffer {
   // ---- assemble ---------------------------------------------------------
   // A deck shorter than CENTERBRIDGE_SLIDE still gets the test, last.
   if (!centerbridgeDrawn) { centerbridgeDrawn = true; renderCenterbridge(); }
+  if (input.report) input.report.tieout = tie.lines();
+  slides.find((x) => x.role === "summary")?.notes.push("TIE-OUT (each printed number vs. its source):", ...tie.lines());
+  tie.assert();
   zip.file("ppt/slideLayouts/slideLayout2.xml", zip.file("ppt/slideLayouts/slideLayout2.xml")!.asText().replace(/\{\{PROPERTY\}\}/g, property.replace(/&/g, "&amp;").replace(/</g, "&lt;")));
   let types = zip.file("[Content_Types].xml")!.asText();
   for (const [ext, mime] of [["png", "image/png"], ["jpeg", "image/jpeg"]]) {

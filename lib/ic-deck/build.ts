@@ -13,6 +13,7 @@ import { loadCompEvidence, subjectOf } from "@/lib/comps/evidence";
 import { validateModelSummary, extractModel, attachAlternateHold } from "@/lib/ic-deck/model";
 import { openWorkbook } from "@/lib/ic-deck/xlsx-lite";
 import { loadDeckPhotos, loadAlternateWorkbook, loadDeckSnips, alternateOf, type DeckPhotos, type DeckSnips } from "@/lib/ic-deck/exhibits";
+import { TieOutError } from "./tieout";
 import { parseFormInputs, mergeFormInputs, type IcDeckFormInputs } from "./form-inputs";
 import { renderIcDeck, type DeckAsset, type DeckComp } from "@/lib/ic-deck/deck";
 import { parseCenterbridgeInputs, type CenterbridgeInputs } from "@/lib/ic-deck/centerbridge";
@@ -72,7 +73,7 @@ const sized = (w: number, h: number) => (w >= h ? `640x${Math.round((640 * h) / 
 // Static Maps labels are one character: 1-9, then A-Z.
 const label = (n: number) => (n <= 9 ? String(n) : String.fromCharCode(55 + n));
 
-export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buffer; name: string; warnings: string[]; slides: number; exhibits: { photos: number; alternateMonths: number | null } }> {
+export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buffer; name: string; warnings: string[]; tieout: string[]; slides: number; exhibits: { photos: number; alternateMonths: number | null } }> {
   let model;
   let savedVersion: number | null = null;
   try {
@@ -267,8 +268,10 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
   const centerbridge = await loadCenterbridgeInputs(input.dealId);
   const form = await loadIcDeckForm(input.dealId);
 
-  const report = { missing: [] as string[] };
-  const buffer = renderIcDeck({
+  const report: { missing: string[]; tieout?: string[] } = { missing: [] };
+  let buffer: Buffer;
+  try {
+  buffer = renderIcDeck({
     model, report,
     deal: {
       id: deal.id, address: prop?.address ?? model.property.address ?? "Subject property", city: prop?.city ?? null,
@@ -285,10 +288,15 @@ export async function buildExecSummary(input: BuildInput): Promise<{ buffer: Buf
       highway: highway ? { caption: highwayCaption(highway), source: "Nearest numbered highway from Census TIGERweb; drive distance and time from Google Routes (no traffic), from the Hopper-recorded pin." } : null,
     },
   });
+  } catch (e) {
+    // A printed number that disagrees with its source cell stops the build.
+    if (e instanceof TieOutError) throw new BuildError(422, `The deck was not built: ${e.message}. Fix the model (or the deal form) and rebuild.`);
+    throw e;
+  }
   const name = `${(prop?.address ?? "Deal").replace(/[^\w .-]+/g, "").trim()} - IC Exec Summary (draft).pptx`;
   const photoCount = [photos.cover, photos.coverLeft, photos.coverRight, photos.tenantLogo].filter(Boolean).length + photos.site.length + photos.tenant.length;
   const slides = Object.keys(new PizZip(buffer).files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
-  return { buffer: Buffer.from(buffer), name, warnings: [...model.warnings, ...report.missing.map((x) => "MISSING: " + x)], slides, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
+  return { buffer: Buffer.from(buffer), name, warnings: [...model.warnings, ...report.missing.map((x) => "MISSING: " + x)], tieout: report.tieout ?? [], slides, exhibits: { photos: photoCount, alternateMonths: model.sensitivities.alternate?.months ?? null } };
 }
 
 /** The deal's saved Centerbridge returns test inputs; null if none or not readable. */

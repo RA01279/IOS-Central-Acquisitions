@@ -54,14 +54,14 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   const body = await req.json().catch(() => null);
   try {
-    const { buffer, name, warnings, slides } = await buildExecSummary({ dealId: params.id, actorEmail: user.email, model: body?.model, narrativeRunId: body?.narrativeRunId, referenceId: body?.referenceId });
+    const { buffer, name, warnings, tieout, slides } = await buildExecSummary({ dealId: params.id, actorEmail: user.email, model: body?.model, narrativeRunId: body?.narrativeRunId, referenceId: body?.referenceId });
     if (body?.delivery === "vault") {
       // Large source decks exceed the platform's response-body limit. Store the
       // artifact and download it directly, just like workbook/vault uploads.
       const { documentId, path } = await saveExecSummary(params.id, buffer, name, user.email);
       const { data: link, error: linkError } = await getServiceClient().storage.from("documents").createSignedUrl(path, 300, { download: name });
       if (linkError || !link) return NextResponse.json({ error: "The deck is saved in Documents, but its download link could not be created." }, { status: 500 });
-      return NextResponse.json({ url: link.signedUrl, fileName: name, documentId, slides, warnings }, { headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ url: link.signedUrl, fileName: name, documentId, slides, warnings, tieout }, { headers: { "Cache-Control": "no-store" } });
     }
     return new NextResponse(new Uint8Array(buffer), {
       headers: {
